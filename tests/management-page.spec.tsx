@@ -4,13 +4,14 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryPage, type MemoryPageProps } from '../src/client/ManagementPage.tsx'
 import { en, zh } from '../src/client/locales.ts'
+import { projectPoint, relaxGraph, rotatePoint, seedGraph } from '../src/client/graph.ts'
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 let container: HTMLDivElement, root: Root
 const record = { name: 'alpha', title: 'Alpha', description: 'synthetic', body: '<script>unsafe()</script>', type: 'reference', status: 'candidate', revision: 'a'.repeat(64) }
 const listing = { records: [record], total: 1, issues: [], maxBytes: 4096, storage: { root: 'synthetic', formatVersion: 1, readOnly: false, lastBackup: null }, audit: { degraded: false, dropped: 0, pending: 0, maxBytes: 1048576, retentionDays: 7 }, consolidation: { enabled: true, idleMinutes: 60, runs: 3, lastAt: 1794000000000, lastOutcome: 'written', lastCreated: 2, lastUpdated: 0, lastSkipped: 1, totals: { written: 7, skipped: 4 } } }
 beforeEach(() => { container = document.createElement('div'); document.body.append(container); root = createRoot(container) })
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
-async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: typeof zh | typeof en = zh) {
+async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: typeof zh | typeof en = zh, startOnGraph = false) {
   const request = vi.fn(async (name: string, _data: unknown, _method?: string): Promise<unknown> => {
     if (name === 'sessions.active') return { sessions: [{ id: 's1', cwd: 'synthetic-project' }] }
     if (name === 'groups.list') return listing
@@ -57,6 +58,7 @@ async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: 
   })
   const props = { request, t: (key: keyof typeof zh) => dictionary[key], projectSessions: () => [{ id: 's1', cwd: 'synthetic-project' }] } as unknown as MemoryPageProps
   await act(async () => root.render(<MemoryPage {...props} />))
+  if (!startOnGraph && container.querySelector('[aria-label="关系图"]')) await click('查看完整记忆')
   return request
 }
 function button(text: string): HTMLButtonElement { const el = Array.from(container.querySelectorAll('button')).find(b => b.textContent === text || b.getAttribute('aria-label') === text); if (!el) throw new Error('Button missing: ' + text); return el }
@@ -631,18 +633,208 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     })
     expect(details.open).toBe(false)
   })
+  it('opens the relationship graph when entering the memory panel and keeps the full list accessible', async () => {
+    const request = await setup(undefined, [], zh, true)
+    expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+    expect(request).toHaveBeenCalledWith('relatedness.graph', expect.objectContaining({ scope: 'user' }), 'POST')
+    await click('查看完整记忆')
+    expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+    expect(container.textContent).toContain('Alpha')
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    await setup(undefined, [], zh, true)
+    expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+  })
   it('renders the 3D relationship graph from the settings menu', async () => {
     const request = await setup()
     const entry = button('关系图')
     expect(entry.closest('.dam-wh-toolbar')).not.toBeNull()
+    const toolbarButtons = Array.from(entry.closest('.dam-wh-toolbar')!.querySelectorAll('button')).map(item => item.textContent)
+    expect(toolbarButtons[0]).toBe('关系图')
     await click('关系图')
     const section = container.querySelector('[aria-label="关系图"]')
     expect(section).not.toBeNull()
     expect(section!.textContent).toContain('2 条记忆 · 1 条关联 · 阈值 30 分')
     expect(section!.querySelector('canvas.dam-wh-graph-canvas')).not.toBeNull()
     expect(request).toHaveBeenCalledWith('relatedness.graph', expect.objectContaining({ scope: 'user', threshold: 30 }), 'POST')
-    await click('返回列表')
+    await click('查看完整记忆')
     expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+  })
+  it('transitions linearly over 500 ms on graph entry and exit', async () => {
+    const arc = vi.fn((x: number, y: number, _radius: number, _start: number, _end: number) => {})
+    const context = {
+      setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
+      stroke: vi.fn(), arc, fill: vi.fn(),
+    } as unknown as CanvasRenderingContext2D
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => context) as unknown as typeof HTMLCanvasElement.prototype.getContext)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 640, bottom: 400, width: 640, height: 400, toJSON: () => ({}),
+    } as DOMRect)
+    let nextFrame: FrameRequestCallback | undefined
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { nextFrame = callback; return 1 })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const now = vi.spyOn(performance, 'now').mockReturnValue(16)
+    await setup(undefined, [], zh, true)
+    const canvas = container.querySelector('canvas.dam-wh-graph-canvas') as HTMLCanvasElement
+    const positions = (start: number) => arc.mock.calls.slice(start).map(([x, y]) => ({ x, y }))
+    const distance = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y)
+    const before = positions(0)
+    expect(before.length).toBeGreaterThan(0)
+    await act(async () => { nextFrame?.(16) })
+    const normal = positions(before.length)
+    const index = normal.reduce((best, point, i) => distance(before[i]!, point) > distance(before[best]!, normal[best]!) ? i : best, 0)
+    const normalStep = distance(before[index]!, normal[index]!)
+    expect(normalStep).toBeGreaterThan(0)
+    await act(async () => {
+      canvas.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: normal[index]!.x, clientY: normal[index]!.y }))
+      nextFrame?.(16)
+    })
+    const entered = positions(before.length * 2)
+    expect(distance(normal[index]!, entered[index]!) / normalStep).toBeCloseTo(1, 2)
+    expect(container.querySelector('.dam-wh-graph-hint')?.textContent?.trim()).not.toBe('')
+    await act(async () => { nextFrame?.(266) })
+    const halfway = positions(before.length * 3)
+    expect(distance(entered[index]!, halfway[index]!) / normalStep).toBeCloseTo(0.75, 2)
+    await act(async () => { nextFrame?.(516) })
+    const slowed = positions(before.length * 4)
+    expect(distance(halfway[index]!, slowed[index]!) / normalStep).toBeCloseTo(0.5, 2)
+    now.mockReturnValue(516)
+    await act(async () => {
+      canvas.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }))
+      nextFrame?.(516)
+    })
+    const left = positions(before.length * 5)
+    expect(distance(slowed[index]!, left[index]!) / normalStep).toBeCloseTo(0.5, 2)
+    await act(async () => { nextFrame?.(766) })
+    const restoring = positions(before.length * 6)
+    expect(distance(left[index]!, restoring[index]!) / normalStep).toBeCloseTo(0.75, 2)
+    await act(async () => { nextFrame?.(1016) })
+    const restored = positions(before.length * 7)
+    expect(distance(restoring[index]!, restored[index]!) / normalStep).toBeCloseTo(1, 2)
+    now.mockReturnValue(1016)
+    await act(async () => {
+      canvas.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: restored[index]!.x, clientY: restored[index]!.y }))
+      nextFrame?.(1016)
+    })
+    const reentered = positions(before.length * 8)
+    expect(distance(restored[index]!, reentered[index]!) / normalStep).toBeCloseTo(1, 2)
+    await act(async () => { nextFrame?.(1266) })
+    const slowingAgain = positions(before.length * 9)
+    expect(distance(reentered[index]!, slowingAgain[index]!) / normalStep).toBeCloseTo(0.75, 2)
+    now.mockReturnValue(1266)
+    await act(async () => {
+      canvas.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }))
+      nextFrame?.(1266)
+    })
+    const reversed = positions(before.length * 10)
+    expect(distance(slowingAgain[index]!, reversed[index]!) / normalStep).toBeCloseTo(0.75, 2)
+    await act(async () => { nextFrame?.(1516) })
+    const recovering = positions(before.length * 11)
+    expect(distance(reversed[index]!, recovering[index]!) / normalStep).toBeCloseTo(0.875, 2)
+  })
+  it('opens a graph node in the matching memory list and provides both return paths', async () => {
+    const request = await setup()
+    const context = {
+      setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
+      stroke: vi.fn(), arc: vi.fn(), fill: vi.fn(),
+    } as unknown as CanvasRenderingContext2D
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => context) as unknown as typeof HTMLCanvasElement.prototype.getContext)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 640, bottom: 400, width: 640, height: 400, toJSON: () => ({}),
+    } as DOMRect)
+    vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    await click('关系图')
+    const graphNodes = [
+      { name: 'alpha', title: 'Alpha', type: 'reference', scope: 'user', degree: 1 },
+      { name: 'beta', title: 'Beta', type: 'reference', scope: 'user', degree: 1 },
+    ]
+    const graphEdges = [{ from: 'alpha', to: 'beta', score: 80 }]
+    const point = relaxGraph(seedGraph(graphNodes), graphEdges)[0]!
+    const projected = projectPoint(rotatePoint(point, -0.22, 0.5016), { width: 640, height: 400, zoom: 1 })
+    const canvas = container.querySelector('canvas.dam-wh-graph-canvas') as HTMLCanvasElement
+    canvas.setPointerCapture = vi.fn()
+    await act(async () => {
+      for (const type of ['pointerdown', 'pointerup']) {
+        const event = new MouseEvent(type, { bubbles: true, clientX: projected.x, clientY: projected.y })
+        Object.defineProperty(event, 'pointerId', { value: 1 })
+        canvas.dispatchEvent(event)
+      }
+    })
+
+    expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+    expect(container.textContent).toContain('返回关系图')
+    expect(container.textContent).toContain('返回完整记忆')
+    expect(request).toHaveBeenCalledWith('groups.list', expect.objectContaining({ scope: 'user', query: 'alpha', status: '', type: '' }))
+
+    await click('返回关系图')
+    expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+    await click('查看完整记忆')
+    await click('关系图')
+    const canvasAgain = container.querySelector('canvas.dam-wh-graph-canvas') as HTMLCanvasElement
+    canvasAgain.setPointerCapture = vi.fn()
+    await act(async () => {
+      for (const type of ['pointerdown', 'pointerup']) {
+        const event = new MouseEvent(type, { bubbles: true, clientX: projected.x, clientY: projected.y })
+        Object.defineProperty(event, 'pointerId', { value: 1 })
+        canvasAgain.dispatchEvent(event)
+      }
+    })
+    await click('返回完整记忆')
+    expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+    expect(container.textContent).not.toContain('返回关系图')
+    expect(request).toHaveBeenCalledWith('groups.list', expect.objectContaining({ scope: 'user', query: '', status: '', type: '' }))
+  })
+  it('routes project-graph nodes to their own scopes without carrying a project session into user memory', async () => {
+    const request = await setup()
+    const original = request.getMockImplementation()!
+    const graphNodes = [
+      { name: 'alpha', title: 'Alpha', type: 'user', scope: 'user', degree: 1 },
+      { name: 'project-one', title: 'Project One', type: 'project', scope: 'project', degree: 1 },
+    ]
+    const graphEdges = [{ from: 'alpha', to: 'project-one', score: 80 }]
+    request.mockImplementation(async (name: string, data: any, method?: string) => {
+      if (name === 'relatedness.graph') return { nodes: graphNodes, edges: graphEdges, thresholds: { weak: 30, strong: 60 } }
+      if (name === 'groups.list' && data.scope === 'project') return { ...listing, records: [{ ...record, name: 'project-one', title: 'Project One' }] }
+      return original(name, data, method)
+    })
+    const context = {
+      setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
+      stroke: vi.fn(), arc: vi.fn(), fill: vi.fn(),
+    } as unknown as CanvasRenderingContext2D
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => context) as unknown as typeof HTMLCanvasElement.prototype.getContext)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 640, bottom: 400, width: 640, height: 400, toJSON: () => ({}),
+    } as DOMRect)
+    vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    await field('记忆范围', 'project')
+    await field('项目会话', 's1')
+    const positioned = relaxGraph(seedGraph(graphNodes), graphEdges)
+    const pick = async (index: number): Promise<void> => {
+      const node = positioned[index]!
+      const point = projectPoint(rotatePoint(node, -0.22, 0.5016), { width: 640, height: 400, zoom: 1 })
+      const canvas = container.querySelector('canvas.dam-wh-graph-canvas') as HTMLCanvasElement
+      canvas.setPointerCapture = vi.fn()
+      await act(async () => {
+        for (const type of ['pointerdown', 'pointerup']) {
+          const event = new MouseEvent(type, { bubbles: true, clientX: point.x, clientY: point.y })
+          Object.defineProperty(event, 'pointerId', { value: 1 })
+          canvas.dispatchEvent(event)
+        }
+      })
+    }
+    await click('关系图')
+    await pick(1)
+    expect(request).toHaveBeenCalledWith('groups.list', expect.objectContaining({ scope: 'project', sessionId: 's1', query: 'project-one' }))
+    expect(container.textContent).toContain('Project One')
+    await click('返回关系图')
+    await pick(0)
+    const selectedUserCall = request.mock.calls.findLast(([name, data]) => name === 'groups.list' && (data as { query?: string }).query === 'alpha')
+    expect(selectedUserCall?.[1]).toMatchObject({ scope: 'user', query: 'alpha' })
+    expect(selectedUserCall?.[1]).not.toHaveProperty('sessionId')
+    expect(container.textContent).toContain('Alpha')
   })
   it('renders the read-only life arc as topic chapters in time order', async () => {
     const request = await setup()

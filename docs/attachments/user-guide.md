@@ -1,4 +1,4 @@
-# WH 用户指南（1.0.1 稳定版）
+# WH 用户指南（1.0.3 稳定版）
 
 本指南面向已经安装 DeepSeek Harness（DSH）、想试用 WH 持久化记忆插件的用户。
 
@@ -33,7 +33,7 @@ WH 是 DSH 的持久化记忆插件（插件 ID `auto-memory-wh`，界面显示�
    C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd --version
    ```
 
-3. 准备好已核验的 `dsh-auto-memory-wh-1.0.1.tgz`，或通过宿主插件管理器安装 npm 精确版本 `dsh-auto-memory-wh@1.0.1`。
+3. 准备好已核验的 `dsh-auto-memory-wh-1.0.3.tgz`，或通过宿主插件管理器安装 npm 精确版本 `dsh-auto-memory-wh@1.0.3`。
 4. 关闭 DSH（安装/卸载插件时宿主不能正在运行）。
 5. **先备份**你准备使用的记忆目录（如果它已有内容）。
 
@@ -51,13 +51,13 @@ DSH 用 profile 管理配置。桌面应用通常使用 `desktop` profile，位�
 
 ```powershell
 $dsh = 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
-& $dsh plugin --profile desktop add 'C:\path\to\dsh-auto-memory-wh-1.0.1.tgz' --ignore-scripts
+& $dsh plugin --profile desktop add 'C:\path\to\dsh-auto-memory-wh-1.0.3.tgz' --ignore-scripts
 ```
 
 离线或需要固定 store 时：
 
 ```powershell
-& $dsh plugin --profile desktop add 'C:\path\to\dsh-auto-memory-wh-1.0.1.tgz' --ignore-scripts --prefer-offline --store-dir 'C:\path\to\pnpm-store'
+& $dsh plugin --profile desktop add 'C:\path\to\dsh-auto-memory-wh-1.0.3.tgz' --ignore-scripts --prefer-offline --store-dir 'C:\path\to\pnpm-store'
 ```
 
 安装完成后：

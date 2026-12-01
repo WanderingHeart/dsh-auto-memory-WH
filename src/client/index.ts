@@ -126,7 +126,7 @@ export const PANEL_CSS = `
 .dam-wh-drawer{position:absolute;right:52px;top:38px;z-index:60;width:min(420px,100%);max-height:min(70vh,520px);display:flex;flex-direction:column;gap:10px;padding:14px;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 16px 40px rgba(0,0,0,.22);overflow:auto;animation:dam-wh-drawer-in .16s ease-out;}
 .dam-wh-graph{display:flex;flex-direction:column;gap:10px;}
 .dam-wh-graph-canvas{display:block;width:100%;height:min(70vh,560px);border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);touch-action:none;cursor:grab;}
-.dam-wh-graph-hint{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary);}
+.dam-wh-graph-hint{min-height:18px;margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);}
 .dam-wh-arc{display:flex;flex-direction:column;gap:12px;}
 .dam-wh-arc-chapter{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);}
 .dam-wh-arc-chapter h3{margin:0;font-size:14px;}

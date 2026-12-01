@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.3] — 2026-12-01
+
+- Move “关系图” to the first position in the memory toolbar.
+- Open the relationship graph by default when entering the memory panel; the graph offers “查看完整记忆” to reach the list. Opening the panel again starts at the graph.
+- When opening a memory from the graph, retain its scope and add direct “返回关系图” and “返回完整记忆” navigation.
+- Reduce graph hover and rotation churn: keep one animation loop, avoid repeated hover state updates, and reserve the hint line so the page does not reflow as the pointer moves.
+- Linearly slow auto-rotation from normal speed to 50% over 0.5 seconds when the pointer enters the graph, and linearly restore normal speed over 0.5 seconds when it leaves. Reversing direction during a transition starts from the current speed. Dragging still controls rotation directly, and reduced-motion preference remains respected.
+- Trace empty graph selections to data-scope mismatches: the graph includes superseded records that the default memory list hides; project graphs also combine user records with the selected project while the old click path searched only the currently selected scope. Graph selections now carry their scope and clear list filters. Superseded-record handling remains for the next fix.
+- The initial checkpoint deferred tests as requested; subsequent isolated desktop acceptance and regression checks are recorded in `docs/progress/`.
+
 ## Unreleased
 
 ## [1.0.2] — Local release candidate (not published)

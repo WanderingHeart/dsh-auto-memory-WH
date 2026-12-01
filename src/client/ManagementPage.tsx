@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { MemoryFace } from './index.ts'
 import { projectPoint, relaxGraph, rotatePoint, seedGraph, type GraphNode, type GraphPoint } from './graph.ts'
@@ -7,6 +7,7 @@ type Scope = 'user' | 'project'
 interface GraphNodeView { name: string; title: string; type: string; scope: string; degree: number }
 interface GraphEdgeView { from: string; to: string; score: number }
 interface GraphView { nodes: GraphNodeView[]; edges: GraphEdgeView[]; thresholds: { weak: number; strong: number } }
+interface GraphPick { scope: Scope; name: string; sessionId?: string }
 interface Row { name: string; title?: string; description: string; type: string; body?: string; revision: string; status: string; pinned?: boolean; disabled?: boolean; trustReason?: string; supersededBy?: string; supersedes?: string; topic?: string; dueAt?: number; remindAt?: number; priority?: number; taskStatus?: string }
 interface ListResult { records: Row[]; total: number; issues: string[]; maxBytes: number; storage: { root: string; rootSource?: string; readOnly: boolean; reason?: string; formatVersion: number | null; lastBackup: string | null }; audit: { degraded: boolean; dropped: number; pending: number; maxBytes: number; retentionDays: number }; schedule?: { available: boolean; mapped: number; lastReconcileAt?: number; lastError?: string }; consolidation?: { enabled: boolean; idleMinutes?: number; runs: number; lastAt?: number; lastOutcome?: string; lastCreated: number; lastUpdated: number; lastSkipped: number; totals?: { written: number; skipped: number } }; edition?: Edition; features?: EditionFeatures }
 /** v0.12.0：宿主没给 features（旧 mock/旧宿主）时按全功能渲染，保持既有测试不变。 */
@@ -123,15 +124,39 @@ function SimilarityBar({ value, label = '相似度' }: { value: number; label?: 
 const typeColors: Record<string, string> = { user: '#4f7cff', feedback: '#f2994a', project: '#27ae60', reference: '#9b51e0', task: '#eb5757' }
 
 /** v0.10.0：关系图——自绘 3D 投影，无第三方依赖。 */
-function MemoryGraphView({ request, target, onPick, onClose }: { request: MemoryFace['request']; target: { scope: Scope; sessionId?: string }; onPick: (name: string) => void; onClose: () => void }): ReactNode {
+function graphNodeKey(node: Pick<GraphNodeView, 'scope' | 'name'>): string {
+  return `${node.scope}:${node.name}`
+}
+
+function MemoryGraphView({ request, target, onPick, onClose }: { request: MemoryFace['request']; target: { scope: Scope; sessionId?: string }; onPick: (node: GraphNodeView) => void; onClose: () => void }): ReactNode {
   const [view, setView] = useState<GraphView | null>(null)
   const [error, setError] = useState('')
-  const [hover, setHover] = useState<{ name: string; x: number; y: number } | null>(null)
+  const [hover, setHover] = useState<string | null>(null)
+  const hoverRef = useRef<string | null>(null)
+  const pointerRef = useRef<{ x: number; y: number } | null>(null)
+  const projectedRef = useRef<ReadonlyMap<string, { x: number; y: number; depth: number; scale: number }> | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const nodesRef = useRef<GraphNode[]>([])
   const rotationRef = useRef({ x: -0.22, y: 0.5 })
+  const pointerInsideRef = useRef(false)
+  const speedTransitionRef = useRef({ from: 1, to: 1, startedAt: 0 })
   const zoomRef = useRef(1)
   const dragRef = useRef<{ x: number; y: number; moved: number } | null>(null)
+  const speedAt = (time: number): number => {
+    const { from, to, startedAt } = speedTransitionRef.current
+    return from + (to - from) * Math.max(0, Math.min(1, (time - startedAt) / 500))
+  }
+  const setPointerInside = (inside: boolean): void => {
+    if (pointerInsideRef.current === inside) return
+    const time = performance.now()
+    speedTransitionRef.current = { from: speedAt(time), to: inside ? 0.5 : 1, startedAt: time }
+    pointerInsideRef.current = inside
+  }
+  const updateHover = (key: string | null): void => {
+    if (hoverRef.current === key) return
+    hoverRef.current = key
+    setHover(key)
+  }
 
   useEffect(() => {
     let alive = true
@@ -160,7 +185,7 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
     const edgesByKey = view.edges.map(edge => ({ ...edge, fromKey: edge.from, toKey: edge.to }))
     const names = new Set(view.nodes.map(node => node.name))
 
-    const draw = (): void => {
+    const draw = (time = performance.now()): void => {
       if (!running) return
       const rect = canvas.getBoundingClientRect()
       const ratio = window.devicePixelRatio || 1
@@ -172,17 +197,34 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
       }
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
       ctx.clearRect(0, 0, width, height)
-      if (!reduced) rotationRef.current.y += 0.0016
+      if (!reduced && !dragRef.current) rotationRef.current.y += 0.0016 * speedAt(time)
       const rotation = rotationRef.current
       const projected = new Map<string, { x: number; y: number; depth: number; scale: number }>()
       for (const node of nodesRef.current) {
         const point = projectPoint(rotatePoint({ x: node.x, y: node.y, z: node.z }, rotation.x, rotation.y), { width, height, zoom: zoomRef.current })
-        projected.set(node.name, point)
+        projected.set(`${node.scope}:${node.name}`, point)
+      }
+      projectedRef.current = projected
+      const pointer = pointerRef.current
+      if (pointer && !dragRef.current) {
+        const x = pointer.x - rect.left, y = pointer.y - rect.top
+        if (x >= 0 && y >= 0 && x <= width && y <= height) {
+          const current = hoverRef.current ? projected.get(hoverRef.current) : undefined
+          const currentDistance = current ? Math.hypot(current.x - x, current.y - y) : Number.POSITIVE_INFINITY
+          let nearest: { key: string; distance: number } | null = null
+          for (const [key, point] of projected) {
+            const distance = Math.hypot(point.x - x, point.y - y)
+            if (distance <= 14 && (!nearest || distance < nearest.distance)) nearest = { key, distance }
+          }
+          updateHover(currentDistance <= 24 ? hoverRef.current : nearest?.key ?? null)
+        }
       }
       for (const edge of edgesByKey) {
         if (!names.has(edge.from) || !names.has(edge.to)) continue
-        const a = projected.get(edge.from)
-        const b = projected.get(edge.to)
+        const fromNode = view.nodes.find(node => node.name === edge.from)
+        const toNode = view.nodes.find(node => node.name === edge.to)
+        const a = fromNode && projected.get(graphNodeKey(fromNode))
+        const b = toNode && projected.get(graphNodeKey(toNode))
         if (!a || !b || !a.scale || !b.scale) continue
         const strength = Math.min(1, edge.score / 100)
         ctx.strokeStyle = `rgba(120,140,200,${0.06 + strength * 0.22})`
@@ -192,11 +234,11 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
         ctx.lineTo(b.x, b.y)
         ctx.stroke()
       }
-      const ordered = [...nodesRef.current].sort((left, right) => (projected.get(left.name)?.depth ?? 0) - (projected.get(right.name)?.depth ?? 0))
+      const ordered = [...nodesRef.current].sort((left, right) => (projected.get(`${left.scope}:${left.name}`)?.depth ?? 0) - (projected.get(`${right.scope}:${right.name}`)?.depth ?? 0))
       for (const node of ordered) {
-        const point = projected.get(node.name)
+        const point = projected.get(`${node.scope}:${node.name}`)
         if (!point) continue
-        const active = hover?.name === node.name
+        const active = hoverRef.current === `${node.scope}:${node.name}`
         const radius = (3 + Math.min(6, node.degree * 0.9)) * (0.7 + point.scale * 0.35)
         ctx.beginPath()
         ctx.arc(point.x, point.y, radius, 0, Math.PI * 2)
@@ -214,33 +256,36 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
     }
     draw()
     return () => { running = false; window.cancelAnimationFrame(frame) }
-  }, [view, hover])
+  }, [view])
 
-  const pickAt = (clientX: number, clientY: number): string | null => {
+  const pickAt = (clientX: number, clientY: number): GraphNodeView | null => {
     const canvas = canvasRef.current
-    if (!canvas) return null
+    const projected = projectedRef.current
+    if (!canvas || !view || !projected) return null
     const rect = canvas.getBoundingClientRect()
-    const rotation = rotationRef.current
-    let best: { name: string; distance: number } | null = null
-    for (const node of nodesRef.current) {
-      const point = projectPoint(rotatePoint({ x: node.x, y: node.y, z: node.z }, rotation.x, rotation.y), { width: rect.width, height: rect.height, zoom: zoomRef.current })
+    let best: { node: GraphNodeView; distance: number } | null = null
+    for (const node of view.nodes) {
+      const point = projected.get(graphNodeKey(node))
+      if (!point) continue
       const distance = Math.hypot(point.x - (clientX - rect.left), point.y - (clientY - rect.top))
-      if (distance <= 14 && (!best || distance < best.distance)) best = { name: node.name, distance }
+      if (distance <= 14 && (!best || distance < best.distance)) best = { node, distance }
     }
-    return best?.name ?? null
+    return best?.node ?? null
   }
+  const hovered = view?.nodes.find(node => graphNodeKey(node) === hover)
 
   return <section aria-label="关系图" className="dam-wh-graph">
     <div className="dam-wh-toolbar">
       <strong>关系图</strong>
       <span className="dam-wh-note">{view ? `${view.nodes.length} 条记忆 · ${view.edges.length} 条关联 · 阈值 ${view.thresholds.weak} 分` : '正在计算…'}</span>
-      <button className="dam-wh-btn" onClick={onClose}>返回列表</button>
+      <button className="dam-wh-btn" onClick={onClose}>查看完整记忆</button>
     </div>
     {error && <p role="alert">{error}</p>}
     {view && view.nodes.length === 0 && <p>这个范围还没有可展示的记忆。</p>}
     {view && view.nodes.length > 0 && <>
       <canvas ref={canvasRef} className="dam-wh-graph-canvas"
-        onPointerDown={event => { (event.target as HTMLCanvasElement).setPointerCapture?.(event.pointerId); dragRef.current = { x: event.clientX, y: event.clientY, moved: 0 } }}
+        onPointerEnter={() => setPointerInside(true)}
+        onPointerDown={event => { event.currentTarget.setPointerCapture?.(event.pointerId); dragRef.current = { x: event.clientX, y: event.clientY, moved: 0 }; pointerRef.current = null; updateHover(null) }}
         onPointerMove={event => {
           const drag = dragRef.current
           if (drag) {
@@ -251,8 +296,8 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
             dragRef.current = { x: event.clientX, y: event.clientY, moved: drag.moved }
             return
           }
-          const hit = pickAt(event.clientX, event.clientY)
-          setHover(hit ? { name: hit, x: event.nativeEvent.offsetX, y: event.nativeEvent.offsetY } : null)
+          setPointerInside(true)
+          pointerRef.current = { x: event.clientX, y: event.clientY }
         }}
         onPointerUp={event => {
           const drag = dragRef.current
@@ -262,10 +307,12 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
             if (hit) onPick(hit)
           }
         }}
-        onPointerLeave={() => { dragRef.current = null; setHover(null) }}
+        onPointerLeave={() => { dragRef.current = null; pointerRef.current = null; setPointerInside(false); updateHover(null) }}
+        onLostPointerCapture={() => { dragRef.current = null }}
+        onPointerCancel={() => { dragRef.current = null; pointerRef.current = null; setPointerInside(false); updateHover(null) }}
         onWheel={event => { event.preventDefault(); zoomRef.current = Math.max(0.5, Math.min(2.2, zoomRef.current - event.deltaY * 0.0012)) }}
       />
-      {hover && <p className="dam-wh-graph-hint">{view.nodes.find(node => node.name === hover.name)?.title ?? hover.name}</p>}
+      <p className="dam-wh-graph-hint" aria-live="polite" aria-atomic="true">{hovered?.title ?? hovered?.name ?? '\u00a0'}</p>
       <p className="dam-wh-note">拖拽旋转、滚轮缩放、点击节点跳到该条记忆；颜色按类型区分。该视图只读，不会修改或合并任何记忆。</p>
     </>}
   </section>
@@ -351,7 +398,8 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const [backupInfo, setBackupInfo] = useState<{ enabled: boolean; intervalHours: number; keep: number; last: { createdAt: string; files: number } | null } | null>(null)
   const [sessions, setSessions] = useState<Array<{ id: string; cwd: string }>>([])
   const [panel, setPanel] = useState<PanelKind | null>(null)
-  const [graphOpen, setGraphOpen] = useState(false)
+  const [graphOpen, setGraphOpen] = useState(true)
+  const [graphPick, setGraphPick] = useState<GraphPick | null>(null)
   const [arcOpen, setArcOpen] = useState(false)
   /** v1.0.0-rc.7：JSON 包导入——文件内容、只读预演与冲突策略。 */
   const [transferPlan, setTransferPlan] = useState<{ pkg: unknown; plan: ImportPlanView; bytes: number; records: number } | null>(null)
@@ -386,7 +434,24 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const editorFocusPendingRef = useRef(false)
   const returnFocusPendingRef = useRef(false)
   const saveFocusRef = useRef<HTMLElement | null>(null)
-  const target = { scope, ...(sessionId ? { sessionId } : {}) }
+  const targetScope = graphPick?.scope ?? scope
+  const targetSessionId = graphPick ? (graphPick.scope === 'project' ? graphPick.sessionId ?? sessionId : '') : sessionId
+  const target = useMemo(() => ({ scope: targetScope, ...(targetSessionId ? { sessionId: targetSessionId } : {}) }), [targetScope, targetSessionId])
+  const visibleRecords = data?.records.filter(record => !graphPick || record.name === graphPick.name) ?? []
+  const closeGraphRecord = (returnToGraph: boolean): void => {
+    setGraphPick(null)
+    setDraft(null)
+    setRelated(null)
+    setDeleting(null)
+    setError('')
+    setGraphOpen(returnToGraph)
+    if (!returnToGraph) {
+      setQuery('')
+      setStatus('')
+      setType('')
+      setOffset(0)
+    }
+  }
   useEffect(() => {
     if (!historyOpen) return
     let alive = true
@@ -523,15 +588,15 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     let live = true
     // v0.6.0：只有过滤条件/页码变化才清空列表。定时刷新与手动刷新保留旧列表，
     // 否则列表被卸载、页面变矮，浏览器会把滚动位置夹回顶部。
-    const key = `${scope}|${sessionId}|${query}|${status}|${type}|${offset}`
+    const key = `${targetScope}|${targetSessionId}|${query}|${status}|${type}|${offset}`
     const switched = lastListKeyRef.current !== key
     lastListKeyRef.current = key
     setLoading(true)
     if (switched) setData(null)
-    if (scope === 'project' && !sessionId) { setLoading(false); return }
-    void request('groups.list', { scope, ...(sessionId ? { sessionId } : {}), query, status, type, offset, limit: PAGE_SIZE }).then(value => { if (live) { setData(value as ListResult); setLoading(false) } }).catch(err => { if (live) { setError(message(err)); setLoading(false) } })
+    if (targetScope === 'project' && !targetSessionId) { setLoading(false); return }
+    void request('groups.list', { scope: targetScope, ...(targetSessionId ? { sessionId: targetSessionId } : {}), query, status, type, offset, limit: PAGE_SIZE }).then(value => { if (live) { setData(value as ListResult); setLoading(false) } }).catch(err => { if (live) { setError(message(err)); setLoading(false) } })
     return () => { live = false }
-  }, [request, scope, sessionId, query, status, type, offset, refresh])
+  }, [request, targetScope, targetSessionId, query, status, type, offset, refresh])
   useEffect(() => { setArchives(null); setAudit(null); setMergeRows(null); setMergePick([]); setAutoMerge(null); setQuality(null); setDeleting(null) }, [scope, sessionId])
   useEffect(() => {
     let live = true
@@ -588,7 +653,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   }
   const edit = (row: Row): void => { rememberFocus(); setRelated(null); void act(async () => {
     const record = await request('memory.read', { ...target, name: row.name }) as Row
-    setDraft({ row: record, scope, sessionId, expectedRevision: record.revision, body: record.body ?? '' })
+    setDraft({ row: record, scope: targetScope, sessionId: targetSessionId, expectedRevision: record.revision, body: record.body ?? '' })
     try {
       const view = await request('relatedness.forRecord', { ...target, name: row.name, limit: 5 }, 'POST') as RelatedView
       setRelated({ forName: row.name, view })
@@ -711,10 +776,10 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       </details>
     </div></header>
     <div className="dam-wh-toolbar">
-      <label>范围 <select aria-label="记忆范围" className="dam-wh-select" value={scope} onChange={event => { setScope(event.target.value as Scope); setOffset(0); setError('') }}><option value="user">用户记忆</option><option value="project">项目记忆</option></select></label>
-      <label>会话 <select aria-label="项目会话" className="dam-wh-select" value={sessionId} onChange={event => { setSessionId(event.target.value); setOffset(0); setError('') }}><option value="">请选择会话</option>{sessions.map(s => <option key={s.id} value={s.id}>{s.cwd}</option>)}</select></label>
+      <label>范围 <select aria-label="记忆范围" className="dam-wh-select" disabled={!!graphPick} value={targetScope} onChange={event => { setScope(event.target.value as Scope); setOffset(0); setError('') }}><option value="user">用户记忆</option><option value="project">项目记忆</option></select></label>
+      <label>会话 <select aria-label="项目会话" className="dam-wh-select" disabled={!!graphPick} value={targetSessionId} onChange={event => { setSessionId(event.target.value); setOffset(0); setError('') }}><option value="">请选择会话</option>{sessions.map(s => <option key={s.id} value={s.id}>{s.cwd}</option>)}</select></label>
     </div>
-    {scope === 'project' && !sessionId && <p role="status">请选择项目会话，服务器会核对它的范围。不会自动使用最近活动的项目。</p>}
+    {targetScope === 'project' && !targetSessionId && <p role="status">请选择项目会话，服务器会核对它的范围。不会自动使用最近活动的项目。</p>}
     {transferPlan && <section className="dam-wh-transfer" aria-label="导入预览">
       <h2>导入预览</h2>
       <p className="dam-wh-note">文件 {formatBytes(transferPlan.bytes)} · {transferPlan.records} 条记录 · 校验和 {transferPlan.plan.checksum.slice(0, 8)} · 新增 {transferPlan.plan.creates.length} · 更新 {transferPlan.plan.updates.length} · 相同 {transferPlan.plan.skipped.length} · 冲突 {transferPlan.plan.conflicts.length}</p>
@@ -732,7 +797,11 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     {mergeNote && <p role="status" className="dam-wh-note">{mergeNote}</p>}
     {error && <div role="alert" className="dam-wh-evidence">{error} {draft && '未保存的草稿仍保留，请不要关闭编辑器。'}</div>}
     {loading && !data && <p role="status">正在读取…</p>}
-    {graphOpen ? <MemoryGraphView request={request} target={target} onPick={name => { setGraphOpen(false); setQuery(name); setOffset(0) }} onClose={() => setGraphOpen(false)} />
+    {graphPick && <div className="dam-wh-toolbar" aria-label="记忆导航">
+      <button className="dam-wh-btn" disabled={busy || !!draft} onClick={() => closeGraphRecord(true)}>返回关系图</button>
+      <button className="dam-wh-btn" disabled={busy || !!draft} onClick={() => closeGraphRecord(false)}>返回完整记忆</button>
+    </div>}
+    {graphOpen && data && features.graph ? <MemoryGraphView request={request} target={target} onPick={node => { setGraphOpen(false); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, ...(node.scope === 'project' && targetSessionId ? { sessionId: targetSessionId } : {}) }); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} onClose={() => { setGraphOpen(false); setQuery(''); setStatus(''); setType(''); setOffset(0) }} />
       : arcOpen ? <MemoryArcView request={request} target={target} onPick={entry => {
         setArcOpen(false)
         setScope(entry.scope === 'project' ? 'project' : 'user')
@@ -747,9 +816,10 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       {data.audit.degraded && <p role="alert">审计已降级，记录可能不完整。请检查存储与锁状态。</p>}
       {data.issues.length > 0 && <p role="alert">有 {data.issues.length} 项文件或存储异常，未将异常内容当作有效记忆。</p>}
       <div className="dam-wh-toolbar">
-        <button className="dam-wh-btn" disabled={busy || (draft !== null && draft.expectedRevision !== null) || (data.storage.readOnly && !(draft !== null && draft.expectedRevision === null))} onClick={() => {
+        {features.graph && <button className="dam-wh-btn" disabled={busy || !!graphPick} onClick={() => { setGraphPick(null); setGraphOpen(true); setArcOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>关系图</button>}
+        <button className="dam-wh-btn" disabled={busy || !!graphPick || (draft !== null && draft.expectedRevision !== null) || (data.storage.readOnly && !(draft !== null && draft.expectedRevision === null))} onClick={() => {
           if (draft && draft.expectedRevision === null) { setDraft(null); setRelated(null); return }
-          rememberFocus(); setDraft({ row: { name: '', description: '', type: 'reference', status: 'candidate', revision: '' }, scope, sessionId, body: '', expectedRevision: null })
+          rememberFocus(); setDraft({ row: { name: '', description: '', type: 'reference', status: 'candidate', revision: '' }, scope: targetScope, sessionId: targetSessionId, body: '', expectedRevision: null })
         }}>{draft && draft.expectedRevision === null ? '新增：取消' : '新建'}</button>
         {features.merge && <button className="dam-wh-btn" disabled={busy} onClick={() => {
           if (mergeRows) { setMergeRows(null); setMergePick([]); setAutoMerge(null); setMergeNote(''); return }
@@ -768,7 +838,6 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
           setMergeRows(rows)
           setMergePick(rows.filter(row => row.similarity >= 0.8).map(row => row.key))
         }, false) }}>{mergeRows ? '重复与合并：收起' : '重复与合并'}</button>}
-        {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setGraphOpen(true); setArcOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>关系图</button>}
         {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
         <details className="dam-wh-filter" ref={filterRef} onToggle={event => setFilterOpen((event.target as HTMLDetailsElement).open)}><summary className="dam-wh-btn">筛选{type ? ' · 已启用' : ''}</summary>
           <div className="dam-wh-filter-menu">
@@ -904,8 +973,8 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         </article>)}
       </section>}
       {editor && draft && draft.expectedRevision === null && editor}
-      {!data.records.length && <p role="status">此范围或筛选条件下没有记忆。</p>}
-      <div className="dam-wh-groups">{data.records.map(row => <article className="dam-wh-group" key={row.name}>
+      {!visibleRecords.length && <p role="status">{graphPick ? '此记忆当前未出现在所选范围的列表中。' : '此范围或筛选条件下没有记忆。'}</p>}
+      <div className="dam-wh-groups">{visibleRecords.map(row => <article className="dam-wh-group" key={row.name}>
         <div style={{ padding: 14 }}>
           <h2 style={{ margin: '0 0 6px', fontSize: 15 }}>{row.title || row.name}</h2><p className="dam-wh-desc">{row.description}</p>
           <p><span className="dam-wh-badge dam-wh-badge--cand">{statusLabels[row.status] ?? row.status}</span> {row.topic && <span className="dam-wh-badge">主题：{row.topic}</span>} {row.pinned && '置顶'} {row.supersededBy && `被 ${row.supersededBy} 取代`} {row.supersedes && `取代了 ${row.supersedes}`}</p>
@@ -922,7 +991,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
           {editor && draft && draft.expectedRevision !== null && draft.row.name === row.name && editor}
         </div></article>)}</div>
       {editor && draft && draft.expectedRevision !== null && !data.records.some(record => record.name === draft!.row.name) && <>{editor}</>}
-      <div className="dam-wh-toolbar"><button disabled={busy || offset === 0} onClick={() => setOffset(n => Math.max(0, n - PAGE_SIZE))}>上一页</button><span>{data.total} 条 · 第 {Math.floor(offset / PAGE_SIZE) + 1} 页 · 每页 {PAGE_SIZE} 条</span><button disabled={busy || offset + PAGE_SIZE >= data.total} onClick={() => setOffset(n => n + PAGE_SIZE)}>下一页</button></div>
+      {!graphPick && <div className="dam-wh-toolbar"><button disabled={busy || offset === 0} onClick={() => setOffset(n => Math.max(0, n - PAGE_SIZE))}>上一页</button><span>{data.total} 条 · 第 {Math.floor(offset / PAGE_SIZE) + 1} 页 · 每页 {PAGE_SIZE} 条</span><button disabled={busy || offset + PAGE_SIZE >= data.total} onClick={() => setOffset(n => n + PAGE_SIZE)}>下一页</button></div>}
     </>}
     {panel && <aside ref={drawerRef} className="dam-wh-drawer" role="dialog" aria-label={panelLabels[panel]} style={{ right: drawerRight }}>
       <div className="dam-wh-drawer-head"><h2>{panelLabels[panel]}</h2><button className="dam-wh-icon-btn" aria-label="关闭面板" title="关闭" onClick={() => setPanel(null)}>×</button></div>
