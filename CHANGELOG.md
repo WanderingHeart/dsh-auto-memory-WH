@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0] — 2026-12-02
+
+- Summarize current cross-conversation memories in Character Arc, with source-linked personal and project sections. Keep automatic and manual conversation summaries available.
+- Let users generate a longer overview on demand, then restore it after restart while its source memories remain unchanged. Show the latest cited project-memory date so older project status has a clear time anchor.
+- Hide common forms of exact identifiers in model input and generated overview text; use temporary source aliases during generation and resolve source links locally.
+- Open source memories directly from the overview without a transient false missing-memory message.
+
 ## [1.1.0-rc.8] — 2026-12-02 (isolated preview)
 
 - Clear stale list data immediately when opening a source memory from Character Arc or the graph, avoiding a brief false “memory not found” message while the exact source loads.
