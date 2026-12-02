@@ -62,7 +62,7 @@ function formatBytes(bytes: number): string {
 interface ArcEntryView { key: string; name: string; sourceId?: string; title: string; description: string; type: string; scope: string; origin: string; originPath?: string; status: string; at: number; updatedMs?: number; supersededBy?: string; supersedes?: string }
 interface ArcChapterView { topic: string; title: string; note?: string; records: ArcEntryView[] }
 interface ArcOverviewSectionView { id: string; title: string; count: number; summary: string; highlights: ArcEntryView[] }
-interface ArcNarrativeView { fingerprint: string; generatedMs: number; sections: Array<{ kind: 'about' | 'preferences' | 'projects' | 'other'; title: string; text: string; sourceKeys: string[] }> }
+interface ArcNarrativeView { fingerprint: string; generatedMs: number; sections: Array<{ kind: 'about' | 'preferences' | 'projects' | 'other'; title: string; text: string; sourceKeys: string[]; asOf?: string }> }
 interface ArcViewData { chapters: ArcChapterView[]; overview: { activeTotal: number; profile: ArcOverviewSectionView[]; projects: ArcOverviewSectionView[]; other: ArcOverviewSectionView[] }; narrative: ArcNarrativeView | null; modelAvailable: boolean; modelName: string | null; total: number; skipped: number; truncated: boolean; sources: Array<{ scope: string; slug: string; label: string; path?: string; count: number }>; generatedMs: number }
 interface MergeMember { name: string; description: string; type: string; status: string; revision: string; updatedMs: number }
 interface MergeCluster { sharedTokens: string[]; suggestedName: string; suggestedType: string; score: number; members: MergeMember[] }
@@ -399,10 +399,11 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
         <h3>长期概览</h3>
         <button className="dam-wh-btn" disabled={generating || !view.modelAvailable || view.truncated} title={!view.modelAvailable ? '请先在 DSH 会话中选择可用模型' : undefined} onClick={() => { void generateNarrative() }}>{generating ? '整理中…' : narrative ? '重新整理' : '生成概览'}</button>
       </div>
-      <p className="dam-wh-note">手动生成时，会把当前记忆的标题和摘要交给最近活跃会话所选模型{view.modelName ? `（${view.modelName}）` : ''}；可能产生模型费用。结果可点开依据核对，只在本次运行中复用，不会写回记忆。</p>
+      <p className="dam-wh-note">手动生成时，会把当前记忆的标题、摘要和记录日期交给最近活跃会话所选模型{view.modelName ? `（${view.modelName}）` : ''}；可能产生模型费用。精确标识会被隐去。概览保存在本机，记忆变化后失效；可点开依据核对，不会写回记忆。</p>
       {!view.modelAvailable && <p className="dam-wh-note">当前没有可用模型；选择模型后重新打开人物弧光即可生成。</p>}
       {narrative?.sections.map((section, index) => <article key={`${section.kind}:${index}`} className="dam-wh-arc-chapter">
         <h5>{section.title}</h5>
+        {section.asOf && <p className="dam-wh-note">所引项目记忆最晚更新于 {section.asOf}；此后的状态请核对原始记忆。</p>}
         <p>{section.text}</p>
         <div className="dam-wh-toolbar">{section.sourceKeys.map(key => {
           const entry = entryByKey.get(key)
@@ -944,9 +945,10 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         </details>}
         {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
       </div>
-      <MemoryGraphView request={request} onPick={node => { setGraphOpen(false); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, sourceId: node.sourceId }); setMergeRows(null); setMergePick([]); setMergeNote(''); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} />
+      <MemoryGraphView request={request} onPick={node => { setGraphOpen(false); setData(null); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, sourceId: node.sourceId }); setMergeRows(null); setMergePick([]); setMergeNote(''); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} />
       </> : arcOpen ? <MemoryArcView request={request} target={target} onPick={entry => {
         setArcOpen(false)
+        setData(null)
         setGraphPick({ scope: entry.scope === 'project' ? 'project' : 'user', name: entry.name, sourceId: entry.sourceId })
         setStatus('')
         setType('')

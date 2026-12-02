@@ -86,7 +86,7 @@ describe('arc.view route (v1.0.0-rc.3)', () => {
 describe('arc.generate route (v1.1.0)', () => {
   it('generates a source-linked overview only on request and invalidates it when memory changes', async () => {
     const calls: GenerateOptions[] = []
-    const output = JSON.stringify({ sections: [{ kind: 'about', title: '学习计划', text: '用户正在复习。', sourceKeys: ['user:kaoyan-plan'] }] })
+    const output = JSON.stringify({ sections: [{ kind: 'about', title: '学习计划', text: '用户正在复习。', sourceKeys: ['m1'] }] })
     mount({ arcModelRoute: () => ({ provider: 'synthetic-provider', model: 'synthetic-model', sessionId: 's1' }) }, {
       async *stream(request) {
         calls.push(request)
@@ -102,9 +102,22 @@ describe('arc.generate route (v1.1.0)', () => {
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ provider: 'synthetic-provider', model: 'synthetic-model', maxTokens: 2400 })
     expect(JSON.stringify(calls[0])).not.toContain('secret body')
+    expect(JSON.stringify(calls[0])).not.toContain('user:kaoyan-plan')
     expect((await call('arc.view', { scope: 'user' })).data.narrative).toMatchObject({ sections: [{ text: '用户正在复习。' }] })
+    mount()
+    expect((await call('arc.view', { scope: 'user' })).data.narrative).toMatchObject({ sections: [{ text: '用户正在复习。' }] })
+    expect(calls).toHaveLength(1)
     await store.write({ name: 'new-fact', description: '新增记忆', type: 'user', body: 'synthetic' }, 'user')
     expect((await call('arc.view', { scope: 'user' })).data.narrative).toBeNull()
+    mount()
+    expect((await call('arc.view', { scope: 'user' })).data.narrative).toBeNull()
+  })
+
+  it('ignores a damaged saved overview without blocking the memory page', async () => {
+    mount()
+    await fs.writeFile(join(root, '.wh-arc-narrative.json'), '{broken')
+    expect((await call('arc.view', { scope: 'user' })).data.narrative).toBeNull()
+    expect((await call('arc.view', { scope: 'user' })).status).toBe(200)
   })
 
   it('does not call a model when no active route exists', async () => {

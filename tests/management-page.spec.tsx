@@ -999,6 +999,22 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     await click('考研启动')
     expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ query: 'kaoyan-start' }))
   })
+  it('does not report a source memory missing while its exact list is still loading', async () => {
+    const request = await setup()
+    const original = request.getMockImplementation()!
+    let release: ((value: unknown) => void) | undefined
+    request.mockImplementation(async (name: string, data: any, method?: string) => {
+      if (name === 'groups.all' && data.query === 'kaoyan-start') return await new Promise<unknown>(resolve => { release = resolve })
+      return original(name, data, method)
+    })
+    await click('人物弧光')
+    await click('考研启动')
+    expect(release).toBeDefined()
+    expect(container.textContent).toContain('正在读取')
+    expect(container.textContent).not.toContain('此记忆当前未出现在记忆库中')
+    await act(async () => release!({ ...listing, records: [{ ...record, name: 'kaoyan-start', title: '考研启动', scope: 'user', sourceId: 'user' }], offset: 0, limit: 10 }))
+    expect(container.textContent).toContain('考研启动')
+  })
   it('removes tier selection and tier labels from the panel', async () => {
     await setup()
     expect(container.querySelector('[aria-label="功能档位"]')).toBeNull()

@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.1.0-rc.8] — 2026-12-02 (isolated preview)
+
+- Clear stale list data immediately when opening a source memory from Character Arc or the graph, avoiding a brief false “memory not found” message while the exact source loads.
+
+## [1.1.0-rc.7] — 2026-12-02 (isolated preview)
+
+- Replace source keys with temporary aliases during model calls, then map citations back to saved memories locally. This keeps source names and project-directory identifiers out of model input.
+
+## [1.1.0-rc.6] — 2026-12-02 (isolated preview)
+
+- Save manually generated Character Arc narratives as a separate derived cache, restore them after restart, and invalidate them when the underlying saved memories change. Ignore damaged cache files.
+- Send each record's last saved date to the model and label project sections with the latest cited record date, so historical project status is not presented without a time anchor.
+- Hide student numbers, contact details and identity numbers from model inputs and generated overview text while keeping project issue numbers and dates available.
+
 ## [1.1.0-rc.5] — 2026-12-02 (isolated preview)
 
 - Collapse the extractive category view after a model-generated narrative is available, keeping the source-linked categories one click away instead of showing duplicate summaries together.

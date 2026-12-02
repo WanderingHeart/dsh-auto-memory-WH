@@ -31,7 +31,7 @@ import {
   type RelatednessRecord,
 } from './relatedness.ts'
 import { buildArcView, scanArc } from './arc.ts'
-import { arcNarrativePrompt, parseArcNarrative, prepareArcNarrative, type ArcNarrative } from './arc-narrative.ts'
+import { arcNarrativePrompt, parseArcNarrative, prepareArcNarrative, readArcNarrativeCache, writeArcNarrativeCache, type ArcNarrative } from './arc-narrative.ts'
 
 const MEMORY_TYPES: MemoryType[] = ['user', 'feedback', 'project', 'reference']
 
@@ -468,9 +468,11 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     })
     const input = prepareArcNarrative(scan.records)
     const modelRoute = config.arcModelRoute?.()
+    const narrative = cachedNarrative?.fingerprint === input.fingerprint ? cachedNarrative : await readArcNarrativeCache(root, input)
+    cachedNarrative = narrative
     return {
       ...view,
-      narrative: cachedNarrative?.fingerprint === input.fingerprint ? cachedNarrative : null,
+      narrative,
       modelAvailable: Boolean(ctx.get('llm') && modelRoute),
       modelName: modelRoute?.model ?? null,
     }
@@ -503,6 +505,8 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
       const raw = assembler.blocks().filter((block): block is { type: 'text'; text: string } => block.type === 'text').map(block => block.text).join('\n')
       const narrative = parseArcNarrative(raw, input)
       if (!narrative) throw new ApiError('INVALID_OUTPUT', '模型未给出可核对的概览，请重试。', 502)
+      try { await writeArcNarrativeCache(root, narrative) }
+      catch { throw new ApiError('IO_ERROR', '概览已生成但无法保存，请检查记忆目录后重试。', 500) }
       cachedNarrative = narrative
       return { narrative }
     } finally {
