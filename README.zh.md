@@ -4,9 +4,7 @@
 
 插件提供主题整理、可撤销合并、原生提醒、可视化管理、导入导出与备份。按需读取正文、按字节预算注入索引；基础检索和词面合并不额外调用模型。自动或手动总结使用宿主配置的模型，会产生 token 消耗。
 
-当前稳定版 **1.0.1**。
-
-当前源码为本地 **1.0.2** 候选版，尚未发布到 npm。
+当前稳定版 **1.0.4**。
 
 - npm 包名：[`dsh-auto-memory-wh`](https://www.npmjs.com/package/dsh-auto-memory-wh)
 - GitHub 仓库：[`WanderingHeart/dsh-auto-memory-WH`](https://github.com/WanderingHeart/dsh-auto-memory-WH)
@@ -16,16 +14,16 @@
 需要 DSH `>=0.2.1-rc.5 <1.0.0`、Node `^22.19.0 || >=24.0.0` 及 package.json 声明的宿主服务。声明范围不代表所有版本组合都已实测。通过 DSH 插件管理器安装已经核验的发布包；首次安装建议先在独立 profile 中试用：
 
 ```powershell
-& 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd' plugin --profile wh-trial add 'dsh-auto-memory-wh@1.0.1' --ignore-scripts
+& 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd' plugin --profile wh-trial add 'dsh-auto-memory-wh@1.0.4' --ignore-scripts
 ```
 
 请根据实际安装位置调整 CLI 路径；安装到日常桌面配置时，将 `wh-trial` 换成对应的 profile 名称，通常为 `desktop`。
 
 安装后完全退出并重开 DSH。插件需要对 profile 和记忆目录的读写权限，通常无需管理员运行。同一运行配置只启用一个占用 memory_write/read/list/search/delete 的记忆插件。
 
-未发布源码已显式接受 DSH `0.2.2-rc.4` 和 `0.2.2-rc.5` 的宿主依赖；npm 上已发布的 `1.0.1` 元数据不会随源码变化。可运行 `npm run check:dsh -- 0.2.2-rc.4` 或 `npm run check:dsh -- 0.2.2-rc.5` 回归。
+1.0.4 已显式接受 DSH `0.2.2-rc.4` 和 `0.2.2-rc.5` 的宿主依赖。可运行 `npm run check:dsh -- 0.2.2-rc.4` 或 `npm run check:dsh -- 0.2.2-rc.5` 回归。
 
-自动总结和用户级记忆默认开启。在 `standard` 或 `full` 档位下，达到轮数、字符数及触发条件后，插件会自动整理值得保留的对话；也可使用面板的手动会话总结。
+自动总结和用户级记忆默认开启。达到轮数、字符数及触发条件后，插件会自动整理值得保留的对话；也可使用面板的手动会话总结。
 
 ## 功能与配置
 
@@ -67,11 +65,9 @@
 
 索引包含名称/标题与描述，完整正文由模型按需读取。置顶不能突破预算；实际使用还取决于预算、记录状态和模型是否读取。新记录无需人工审核即可参与注入；有争议、已取代、旧停用标记或过期记录会被排除。
 
-### 档位、整理与管理
+### 整理与管理
 
-- `minimal`：基础记忆工具与索引注入，不执行自动总结。
-- `standard`：增加总结、提醒、备份、合并、导入导出与迁移入口。
-- `full`（默认）：增加关系图、人物弧光与批量管理。三档共用同一份记忆，自动总结和备份还需开启各自开关。
+插件只提供完整功能：关系图、人物弧光、总结、提醒、备份、合并、导入导出与迁移入口均可使用。自动总结和备份仍受各自配置开关控制。
 - 面板支持编辑、搜索、按类型筛选、置顶、归档，以及会话总结。状态标签是内部处理结果，不是额外的使用范围。
 - 主题归类与词面关联辅助整理；`autoMerge: true` 时，同主题且相关度达到 60% 的候选可自动合并；只满足一项时进入待确认。合并可撤销，词面判断可能误并或漏配。
 - JSON 导入支持预演与冲突处理，支持导出和存储恢复；详细边界见用户指南。用户级自动概括不复制项目主题 id，可在面板单独归类。
@@ -157,7 +153,7 @@
 - 插件不加载：核对 DSH/Node/peer 范围，重启 DSH，并确认没有另一个插件占用五个核心 memory 工具。
 - 显示“busy/recovery required”：停止所有写入者，不要直接删除锁或事务日志；按[存储恢复说明](docs/storage-recovery.md)执行盘点、恢复和带哈希的解锁。
 - 旧目录要求迁移：不要手工补格式标记，应规划到独立目标并先恢复演练。
-- 没有自动总结：确认使用 `standard`/`full`、`autoSummarize: true`、模型路由可用且已达到轮数/字符门槛。失败不会伪造记忆。
+- 没有自动总结：确认 `autoSummarize: true`、模型路由可用且已达到轮数/字符门槛。失败不会伪造记忆。
 - 没有小鲸鱼提示：兼容钩子是外部可选集成，不随本包安装；核心记忆和宿主提醒不依赖它。
 
 ## 文档与限制

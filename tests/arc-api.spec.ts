@@ -75,10 +75,9 @@ describe('arc.view route (v1.0.0-rc.3)', () => {
     expect(response.data.code).toBe('INVALID_INPUT')
   })
 
-  it('is gated by the graph feature (full edition)', async () => {
-    mount({ edition: 'minimal' })
+  it('is available in the single full service', async () => {
+    mount()
     const response = await call('arc.view', { scope: 'user' })
-    expect(response.status).toBe(403)
-    expect(response.data.code).toBe('EDITION_DISABLED')
+    expect(response.status).toBe(200)
   })
 })

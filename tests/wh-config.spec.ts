@@ -25,10 +25,9 @@ describe('WH configuration compatibility', () => {
     expect(plugin.normalizeConfig(plugin.Config({ notifyWhale: 'off' })).notifyWhale).toBe('off')
     expect(() => plugin.normalizeConfig(plugin.Config({ notifyWhale: 'sometimes' as never }))).toThrow()
   })
-  it('defaults to the full edition and validates the edition name', () => {
-    expect(plugin.normalizeConfig(plugin.Config({})).edition).toBe('full')
-    expect(plugin.normalizeConfig(plugin.Config({ edition: 'minimal' })).edition).toBe('minimal')
-    expect(() => plugin.normalizeConfig(plugin.Config({ edition: 'enterprise' as never }))).toThrow(/edition/)
+  it('does not expose an edition configuration', () => {
+    const config = plugin.normalizeConfig(plugin.Config({ edition: 'minimal' }))
+    expect('edition' in config).toBe(false)
   })
   it('accepts zero thresholds (gate disabled) and rejects out-of-range values', () => {
     expect(plugin.normalizeConfig(plugin.Config({ autoSummarizeMinTurns: 0, autoSummarizeMinChars: 0 })).autoSummarizeMinTurns).toBe(0)

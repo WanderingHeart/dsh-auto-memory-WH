@@ -4,16 +4,20 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryPage, type MemoryPageProps } from '../src/client/ManagementPage.tsx'
 import { en, zh } from '../src/client/locales.ts'
+import { fitGraphZoom, projectPoint, relaxGraph, rotatePoint, seedGraph } from '../src/client/graph.ts'
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 let container: HTMLDivElement, root: Root
 const record = { name: 'alpha', title: 'Alpha', description: 'synthetic', body: '<script>unsafe()</script>', type: 'reference', status: 'candidate', revision: 'a'.repeat(64) }
 const listing = { records: [record], total: 1, issues: [], maxBytes: 4096, storage: { root: 'synthetic', formatVersion: 1, readOnly: false, lastBackup: null }, audit: { degraded: false, dropped: 0, pending: 0, maxBytes: 1048576, retentionDays: 7 }, consolidation: { enabled: true, idleMinutes: 60, runs: 3, lastAt: 1794000000000, lastOutcome: 'written', lastCreated: 2, lastUpdated: 0, lastSkipped: 1, totals: { written: 7, skipped: 4 } } }
-beforeEach(() => { container = document.createElement('div'); document.body.append(container); root = createRoot(container) })
+beforeEach(() => { vi.stubGlobal('innerHeight', 1440); container = document.createElement('div'); document.body.append(container); root = createRoot(container) })
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
-async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: typeof zh | typeof en = zh) {
+async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: typeof zh | typeof en = zh, startOnGraph = false) {
   const request = vi.fn(async (name: string, _data: unknown, _method?: string): Promise<unknown> => {
     if (name === 'sessions.active') return { sessions: [{ id: 's1', cwd: 'synthetic-project' }] }
-    if (name === 'groups.list') return listing
+    if (name === 'groups.all') {
+      const { offset = 0, limit = 25 } = _data as { offset?: number; limit?: number }
+      return { ...listing, records: listing.records.slice(offset, offset + limit), offset, limit }
+    }
     if (name === 'memory.read') return record
     if (name === 'archive.list') return { archives: [{ id: 'archive-1', name: 'old', hash: 'b'.repeat(64), deletedAt: 'synthetic' }] }
     if (name === 'audit.events') return { status: { degraded: false, dropped: 0 }, entries: [{ timestamp: 'synthetic-time', bytes: 478, budget: 4096, records: [{ name: 'alpha' }], excluded: [] }] }
@@ -33,7 +37,7 @@ async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: 
     if (name === 'memory.metrics') return { metrics: { writes: 3, writeErrors: 1, lockTimeouts: 1, busyErrors: 0, avgWriteMs: 20, maxWriteMs: 60, recoveries: 0, backups: 1, startedAt: 1 }, audit: { degraded: false, dropped: 0, pending: 0 }, storage: { root: '/synthetic', readOnly: false, formatVersion: 1 } }
     if (name === 'quality.report') return { scanned: 3, flagged: 2, byCode: { 'name-generic': 2, 'body-short': 1 }, thresholds: { descriptionMax: 240, bodyMin: 40, staleDays: 180, sectionsMax: 4 }, index: { bytes: 5000, budget: 4096, excluded: [{ id: 'memo', reason: 'budget' }] }, duplicates: { groups: 1, threshold: 0.8 }, records: [{ name: 'alpha', scope: 'user', type: 'reference', status: 'verified', issues: [{ code: 'name-generic', severity: 'warn', message: '名称过于通用，难以检索。', hint: '用主题化 kebab-case 名称。' }, { code: 'body-short', severity: 'info', message: '正文 20 字符，可能缺少原因或边界。', hint: '正文写结论、原因与边界。' }] }] }
     if (name === 'relatedness.forRecord') return { target: { name: 'alpha', scope: 'user' }, items: [{ name: 'beta', scope: 'user', score: 72, strength: 'strong', reasons: ['记录之间显式引用 +40', '标题/名称共享关键词 +17'] }], thresholds: { weak: 30, strong: 60 } }
-    if (name === 'relatedness.graph') return { nodes: [{ name: 'alpha', title: 'Alpha', type: 'reference', scope: 'user', degree: 1 }, { name: 'beta', title: 'Beta', type: 'reference', scope: 'user', degree: 1 }], edges: [{ from: 'alpha', to: 'beta', score: 80 }], thresholds: { weak: 30, strong: 60 } }
+    if (name === 'relatedness.graphAll') return { nodes: [{ name: 'alpha', title: 'Alpha', type: 'reference', scope: 'user', degree: 1 }, { name: 'beta', title: 'Beta', type: 'reference', scope: 'user', degree: 1 }], edges: [{ from: 'alpha', to: 'beta', score: 80 }], thresholds: { weak: 30, strong: 60 } }
     if (name === 'arc.view') return {
       chapters: [
         { topic: '考研', title: '考研', note: '升学目标', records: [
@@ -57,6 +61,7 @@ async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: 
   })
   const props = { request, t: (key: keyof typeof zh) => dictionary[key], projectSessions: () => [{ id: 's1', cwd: 'synthetic-project' }] } as unknown as MemoryPageProps
   await act(async () => root.render(<MemoryPage {...props} />))
+  if (!startOnGraph && container.querySelector('[aria-label="关系图"]')) await click('查看完整记忆')
   return request
 }
 function button(text: string): HTMLButtonElement { const el = Array.from(container.querySelectorAll('button')).find(b => b.textContent === text || b.getAttribute('aria-label') === text); if (!el) throw new Error('Button missing: ' + text); return el }
@@ -172,29 +177,12 @@ describe('actual React management interactions', () => {
     expect(container.querySelector('[aria-label="重复与合并"]')).toBeNull()
     expect(button('重复与合并')).not.toBeNull()
   })
-  it('removes a disposed project selection and accepts a newly active session', async () => {
-    const interval = vi.spyOn(globalThis, 'setInterval')
+  it('loads the complete memory library without requiring an active session', async () => {
     const request = await setup()
-    const original = request.getMockImplementation()!
-    let active = [{ id: 's1', cwd: 'synthetic-project' }]
-    request.mockImplementation(async (name, data, method) => name === 'sessions.active' ? { sessions: active } : original(name, data, method))
-    await field('记忆范围', 'project'); await field('项目会话', 's1')
-    const sync = interval.mock.calls.find(([, delay]) => delay === 15_000)?.[0] as (() => void) | undefined
-    expect(sync).toBeDefined()
-    active = []
-    await act(async () => sync!())
-    const selector = container.querySelector('[aria-label="项目会话"]') as HTMLSelectElement
-    expect(selector.value).toBe('')
-    expect(selector.options).toHaveLength(1)
-    expect(container.textContent).toContain('请选择项目会话')
-    expect(request.mock.calls.filter(([name, data]) => name === 'groups.list' && (data as any).scope === 'project').length).toBe(1)
-    active = [{ id: 's2', cwd: 'synthetic-project' }]
-    await act(async () => sync!())
-    expect(selector.options).toHaveLength(2)
-    expect(selector.options[1].value).toBe('s2')
-    expect(selector.value).toBe('')
-    await field('项目会话', 's2')
-    expect(request).toHaveBeenCalledWith('groups.list', expect.objectContaining({ scope: 'project', sessionId: 's2' }))
+    expect(container.querySelector('[aria-label="记忆范围"]')).toBeNull()
+    expect(container.querySelector('[aria-label="项目会话"]')).toBeNull()
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ offset: 0, limit: 10 }))
+    expect(request.mock.calls.some(([name]) => name === 'sessions.active')).toBe(false)
   })
   it('retries an interrupted save with the original revision and unchanged draft after reconnect', async () => {
     const request = await setup()
@@ -226,7 +214,7 @@ describe('actual React management interactions', () => {
     let blockReads = false
     let blockWrites = false
     request.mockImplementation(async (name, data, method) => {
-      if ((name === 'groups.list' && blockReads) || (name === 'memory.write' && blockWrites)) throw new TypeError('Failed to fetch')
+      if ((name === 'groups.all' && blockReads) || (name === 'memory.write' && blockWrites)) throw new TypeError('Failed to fetch')
       return original(name, data, method)
     })
     await click('查看 / 编辑'); await field('记忆摘要', 'preflight-only draft')
@@ -261,7 +249,6 @@ describe('actual React management interactions', () => {
   it.each(['登录已失效', 'FORBIDDEN: session disposed'])('keeps draft and original scope on access failure: %s', async failure => {
     const request = await setup(failure)
     await click('查看 / 编辑'); await field('记忆正文', 'access failure draft')
-    await field('记忆范围', 'project'); await field('项目会话', 's1')
     await click('保存')
     expect((container.querySelector('[aria-label="记忆正文"]') as HTMLTextAreaElement).value).toBe('access failure draft')
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(failure)
@@ -374,15 +361,19 @@ describe('actual React management interactions', () => {
     await click('查看 / 编辑：取消')
     expect(container.querySelector('[aria-label="记忆编辑器"]')).toBeNull()
   })
-  it('requires explicit project selection and preserves the editor original target', async () => {
+  it('preserves the source of an edited project record without a session selector', async () => {
     const request = await setup('keep draft')
-    await click('查看 / 编辑'); await field('记忆范围', 'project')
-    expect(container.textContent).toContain('请选择项目会话')
-    expect(request.mock.calls.filter(([name, payload]) => name === 'groups.list' && (payload as any).scope === 'project')).toHaveLength(0)
-    await field('项目会话', 's1'); await click('保存')
-    expect(request).toHaveBeenCalledWith('memory.write', expect.objectContaining({ scope: 'user' }), 'POST')
+    const original = request.getMockImplementation()!
+    request.mockImplementation(async (name, data, method) => {
+      if (name === 'groups.all') return { ...listing, records: [{ ...record, scope: 'project', sourceId: '--synthetic--' }] }
+      return original(name, data, method)
+    })
+    await click('刷新')
+    await click('查看 / 编辑'); await click('保存')
+    expect(request).toHaveBeenCalledWith('memory.read', expect.objectContaining({ scope: 'project', sourceId: '--synthetic--', name: 'alpha' }))
+    expect(request).toHaveBeenCalledWith('memory.write', expect.objectContaining({ scope: 'project', sourceId: '--synthetic--' }), 'POST')
   })
-  it('shows archives/audit until scope changes and confirms archive with revision', async () => {
+  it('shows archives/audit and confirms archive with revision', async () => {
     const request = await setup()
     await click('查看归档'); expect(container.querySelector('[aria-label="归档记录"]')?.textContent).toContain('old')
     await click('查看组装审计'); expect(container.textContent).toContain('478 / 4096 字节')
@@ -390,7 +381,7 @@ describe('actual React management interactions', () => {
     expect(request.mock.calls.some(([name]) => name === 'memory.delete')).toBe(false)
     await click('确认归档')
     expect(request).toHaveBeenCalledWith('memory.delete', { scope: 'user', name: 'alpha', expectedRevision: record.revision }, 'POST')
-    await field('记忆范围', 'project'); expect(container.querySelector('[aria-label="归档记录"]')).toBeNull()
+    expect(container.querySelector('[aria-label="项目会话"]')).toBeNull()
   })
   it('shows automatic backup status', async () => {
     await setup()
@@ -450,17 +441,108 @@ describe('quality report', () => {
 })
 
 describe('pagination and refresh (v0.6.0)', () => {
-  it('requests five records per page and pages by five', async () => {
+  it('keeps adjacent pages ready without clearing the list', async () => {
     const originalTotal = listing.total
+    const originalRecords = listing.records
     listing.total = 12
+    listing.records = Array.from({ length: 12 }, (_, index) => ({ ...record, name: `memory-${index}`, title: `Memory ${index}` }))
     try {
       const request = await setup()
-      expect(request).toHaveBeenCalledWith('groups.list', expect.objectContaining({ offset: 0, limit: 5 }))
-      expect(container.textContent).toContain('每页 5 条')
+      expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ offset: 0, limit: 10 }))
+      expect(container.textContent).toContain('第 1 页 / 共 3 页')
       await click('下一页')
-      expect(request).toHaveBeenCalledWith('groups.list', expect.objectContaining({ offset: 5, limit: 5 }))
-      expect(container.textContent).toContain('第 2 页')
-    } finally { listing.total = originalTotal }
+      expect(container.textContent).toContain('第 2 页 / 共 3 页')
+      expect(container.textContent).toContain('Memory 5')
+      expect(container.textContent).not.toContain('Memory 0')
+      expect(container.textContent).not.toContain('正在载入下一组')
+    } finally { listing.total = originalTotal; listing.records = originalRecords }
+  })
+
+  it('recalculates page boundaries when height changes, keeping the same page number', async () => {
+    const originalTotal = listing.total
+    const originalRecords = listing.records
+    listing.total = 12
+    listing.records = Array.from({ length: 12 }, (_, index) => ({ ...record, name: `memory-${index}`, title: `Memory ${index}` }))
+    try {
+      const request = await setup()
+      await click('下一页')
+      expect(container.textContent).toContain('第 2 页 / 共 3 页')
+      vi.stubGlobal('innerHeight', 600)
+      await act(async () => window.dispatchEvent(new Event('resize')))
+      expect(container.textContent).toContain('第 2 页 / 共 4 页')
+      expect(container.textContent).toContain('Memory 3')
+      expect(container.textContent).not.toContain('Memory 6')
+      expect(container.querySelectorAll('.dam-wh-group')).toHaveLength(3)
+      vi.stubGlobal('innerHeight', 1440)
+      await act(async () => window.dispatchEvent(new Event('resize')))
+      expect(container.textContent).toContain('第 2 页 / 共 3 页')
+      expect(container.textContent).toContain('Memory 5')
+      expect(container.querySelectorAll('.dam-wh-group')).toHaveLength(5)
+      expect(request.mock.calls.filter(([name, args]) => name === 'groups.all' && (args as { offset?: number }).offset === 5)).toHaveLength(0)
+    } finally { listing.total = originalTotal; listing.records = originalRecords }
+  })
+
+  it('uses five cards in a 1024-pixel-high window', async () => {
+    const originalTotal = listing.total
+    const originalRecords = listing.records
+    listing.total = 12
+    listing.records = Array.from({ length: 12 }, (_, index) => ({ ...record, name: `memory-${index}`, title: `Memory ${index}` }))
+    vi.stubGlobal('innerHeight', 1024)
+    try {
+      await setup()
+      expect(container.querySelectorAll('.dam-wh-group')).toHaveLength(5)
+      expect(container.textContent).toContain('第 1 页 / 共 3 页')
+    } finally { listing.total = originalTotal; listing.records = originalRecords }
+  })
+
+  it('does not repeatedly add and remove a card near a resize threshold', async () => {
+    const originalTotal = listing.total
+    const originalRecords = listing.records
+    listing.total = 12
+    listing.records = Array.from({ length: 12 }, (_, index) => ({ ...record, name: `memory-${index}`, title: `Memory ${index}` }))
+    vi.stubGlobal('innerHeight', 700)
+    try {
+      await setup()
+      expect(container.querySelectorAll('.dam-wh-group')).toHaveLength(3)
+      vi.stubGlobal('innerHeight', 785)
+      await act(async () => window.dispatchEvent(new Event('resize')))
+      expect(container.querySelectorAll('.dam-wh-group')).toHaveLength(3)
+      vi.stubGlobal('innerHeight', 805)
+      await act(async () => window.dispatchEvent(new Event('resize')))
+      expect(container.querySelectorAll('.dam-wh-group')).toHaveLength(4)
+      vi.stubGlobal('innerHeight', 785)
+      await act(async () => window.dispatchEvent(new Event('resize')))
+      expect(container.querySelectorAll('.dam-wh-group')).toHaveLength(4)
+      vi.stubGlobal('innerHeight', 735)
+      await act(async () => window.dispatchEvent(new Event('resize')))
+      expect(container.querySelectorAll('.dam-wh-group--leaving')).toHaveLength(1)
+    } finally { listing.total = originalTotal; listing.records = originalRecords }
+  })
+
+  it('keeps the previous cards visible while an uncached page loads', async () => {
+    const originalTotal = listing.total
+    const originalRecords = listing.records
+    listing.total = 25
+    listing.records = Array.from({ length: 25 }, (_, index) => ({ ...record, name: `memory-${index}`, title: `Memory ${index}` }))
+    try {
+      const request = await setup()
+      const original = request.getMockImplementation()!
+      let release: (() => void) | undefined
+      request.mockImplementation(async (name, args, method) => {
+        if (name === 'groups.all' && (args as { offset: number }).offset === 10) await new Promise<void>(resolve => { release = resolve })
+        return original(name, args, method)
+      })
+      await click('下一页')
+      expect(container.textContent).toContain('Memory 5')
+      await click('下一页')
+      expect(container.textContent).toContain('Memory 5')
+      expect(container.textContent).toContain('正在载入下一组')
+      await act(async () => { release?.() })
+      expect(container.textContent).toContain('Memory 10')
+      expect(container.textContent).not.toContain('Memory 5')
+      expect(container.textContent).toContain('第 3 页 / 共 5 页')
+      expect(request.mock.calls.filter(([name, args]) => name === 'groups.all' && (args as { offset?: number }).offset === 10)).toHaveLength(1)
+    } finally { listing.total = originalTotal; listing.records = originalRecords }
   })
 
   it('keeps the current list mounted while a refresh is in flight', async () => {
@@ -468,7 +550,7 @@ describe('pagination and refresh (v0.6.0)', () => {
     const implementation = request.getMockImplementation()!
     let release: (() => void) | null = null
     request.mockImplementation(async (name, data, method) => {
-      if (name === 'groups.list') await new Promise<void>(resolve => { release = resolve })
+      if (name === 'groups.all') await new Promise<void>(resolve => { release = resolve })
       return implementation(name, data, method)
     })
     await click('刷新')
@@ -521,7 +603,7 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     await click('搜索')
     expect(container.querySelector('.dam-wh-search--open')).not.toBeNull()
     await field('搜索记忆', 'alpha')
-    expect(request).toHaveBeenCalledWith('groups.list', expect.objectContaining({ query: 'alpha' }))
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ query: 'alpha' }))
     const input = container.querySelector('[aria-label="搜索记忆"]') as HTMLInputElement
     await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
     expect(container.querySelector('.dam-wh-search--open')).toBeNull()
@@ -529,13 +611,14 @@ describe('header, filters and side drawer (v0.8.2)', () => {
 
   it('keeps only the type filter inside the popover beside the toolbar', async () => {
     const request = await setup()
-    const details = container.querySelector('details.dam-wh-filter') as HTMLDetailsElement
+    const details = Array.from(container.querySelectorAll<HTMLDetailsElement>('details.dam-wh-filter')).find(item => item.querySelector('summary')?.textContent?.startsWith('筛选'))!
     expect(details.querySelector('[aria-label="筛选状态"]')).toBeNull()
     expect(details.querySelector('[aria-label="筛选类型"]')).not.toBeNull()
     await field('筛选类型', 'project')
-    expect(request).toHaveBeenCalledWith('groups.list', expect.objectContaining({ type: 'project' }))
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ type: 'project' }))
     await click('清除筛选')
-    expect(request).toHaveBeenLastCalledWith('groups.list', expect.objectContaining({ type: '' }))
+    expect((container.querySelector('[aria-label="筛选类型"]') as HTMLSelectElement).value).toBe('')
+    expect(container.textContent).toContain('Alpha')
   })
 
   // v1.0.0-rc.10：撤销人工审核，“未审核”筛选入口一并移除
@@ -559,7 +642,7 @@ describe('header, filters and side drawer (v0.8.2)', () => {
 
   it('closes the filter and a fresh draft with Escape', async () => {
     await setup()
-    const details = container.querySelector('details.dam-wh-filter') as HTMLDetailsElement
+    const details = Array.from(container.querySelectorAll<HTMLDetailsElement>('details.dam-wh-filter')).find(item => item.querySelector('summary')?.textContent?.startsWith('筛选'))!
     const summary = details.querySelector('summary') as HTMLElement
     await act(async () => { summary.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     expect(details.open).toBe(true)
@@ -631,18 +714,242 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     })
     expect(details.open).toBe(false)
   })
-  it('renders the 3D relationship graph from the settings menu', async () => {
+  it('opens the relationship graph when entering the memory panel and keeps the full list accessible', async () => {
+    const request = await setup(undefined, [], zh, true)
+    expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+    expect(request).toHaveBeenCalledWith('relatedness.graphAll', { threshold: 30 }, 'POST')
+    await click('查看完整记忆')
+    expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+    expect(container.textContent).toContain('Alpha')
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    await setup(undefined, [], zh, true)
+    expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+  })
+  it('keeps graph actions compact and puts the full-list actions in one ordered toolbar', async () => {
     const request = await setup()
-    const entry = button('关系图')
-    expect(entry.closest('.dam-wh-toolbar')).not.toBeNull()
-    await click('关系图')
+    const listRows = container.querySelectorAll('.dam-wh-toolbar--primary')
+    expect(listRows).toHaveLength(1)
+    expect(Array.from(listRows[0]!.querySelectorAll(':scope > button, :scope > details > summary')).map(item => item.textContent?.trim())).toEqual(['返回关系图', '新建', '总结', '重复与合并', '筛选', '人物弧光'])
+    expect(container.querySelector('.dam-wh-toolbar--secondary')).toBeNull()
+    expect(container.textContent).not.toContain('档位')
+    await click('返回关系图')
+    const graphTools = container.querySelector('.dam-wh-toolbar--primary')!
+    expect(Array.from(graphTools.querySelectorAll(':scope > button, :scope > details > summary')).map(item => item.textContent?.trim())).toEqual(['查看完整记忆', '新建', '总结', '人物弧光'])
     const section = container.querySelector('[aria-label="关系图"]')
     expect(section).not.toBeNull()
-    expect(section!.textContent).toContain('2 条记忆 · 1 条关联 · 阈值 30 分')
+    expect(section!.textContent).toContain('1 条关联 · 阈值 30 分')
+    expect(section!.textContent).not.toContain('2 条记忆')
+    expect(section!.textContent).not.toContain('查看完整记忆')
     expect(section!.querySelector('canvas.dam-wh-graph-canvas')).not.toBeNull()
-    expect(request).toHaveBeenCalledWith('relatedness.graph', expect.objectContaining({ scope: 'user', threshold: 30 }), 'POST')
-    await click('返回列表')
+    expect(request).toHaveBeenCalledWith('relatedness.graphAll', { threshold: 30 }, 'POST')
+    await click('查看完整记忆')
     expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+  })
+  it('keeps manual session summarization while removing the browsing selectors', async () => {
+    const request = await setup()
+    expect(container.querySelector('.dam-wh-header [aria-label="记忆范围"]')).toBeNull()
+    expect(container.querySelector('[aria-label="项目会话"]')).toBeNull()
+    const summary = Array.from(container.querySelectorAll('summary')).find(item => item.textContent === '总结') as HTMLElement
+    await act(async () => summary.click())
+    expect(request).toHaveBeenCalledWith('consolidation.sessions', { limit: 3 }, 'GET')
+  })
+  it('confines wheel zoom to the graph canvas and restores the scrolling list layout', async () => {
+    await setup(undefined, [], zh, true)
+    const page = container.querySelector('.dam-wh-root') as HTMLElement
+    const canvas = container.querySelector('canvas.dam-wh-graph-canvas') as HTMLCanvasElement
+    expect(page.classList.contains('dam-wh-root--graph')).toBe(true)
+
+    const canvasWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120 })
+    await act(async () => { canvas.dispatchEvent(canvasWheel) })
+    expect(canvasWheel.defaultPrevented).toBe(true)
+
+    const outsideWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120 })
+    await act(async () => { page.dispatchEvent(outsideWheel) })
+    expect(outsideWheel.defaultPrevented).toBe(false)
+
+    await click('查看完整记忆')
+    expect(page.classList.contains('dam-wh-root--graph')).toBe(false)
+  })
+  it('transitions linearly over 500 ms on graph entry and exit', async () => {
+    const arc = vi.fn((x: number, y: number, _radius: number, _start: number, _end: number) => {})
+    const context = {
+      setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
+      stroke: vi.fn(), arc, fill: vi.fn(),
+    } as unknown as CanvasRenderingContext2D
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => context) as unknown as typeof HTMLCanvasElement.prototype.getContext)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 640, bottom: 400, width: 640, height: 400, toJSON: () => ({}),
+    } as DOMRect)
+    let nextFrame: FrameRequestCallback | undefined
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { nextFrame = callback; return 1 })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const now = vi.spyOn(performance, 'now').mockReturnValue(16)
+    await setup(undefined, [], zh, true)
+    const canvas = container.querySelector('canvas.dam-wh-graph-canvas') as HTMLCanvasElement
+    const positions = (start: number) => arc.mock.calls.slice(start).map(([x, y]) => ({ x, y }))
+    const distance = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y)
+    const before = positions(0)
+    expect(before.length).toBeGreaterThan(0)
+    await act(async () => { nextFrame?.(16) })
+    const normal = positions(before.length)
+    const index = normal.reduce((best, point, i) => distance(before[i]!, point) > distance(before[best]!, normal[best]!) ? i : best, 0)
+    const normalStep = distance(before[index]!, normal[index]!)
+    expect(normalStep).toBeGreaterThan(0)
+    await act(async () => {
+      canvas.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: normal[index]!.x, clientY: normal[index]!.y }))
+      nextFrame?.(16)
+    })
+    const entered = positions(before.length * 2)
+    expect(distance(normal[index]!, entered[index]!) / normalStep).toBeCloseTo(1, 2)
+    expect(container.querySelector('.dam-wh-graph-hint')?.textContent?.trim()).not.toBe('')
+    await act(async () => { nextFrame?.(266) })
+    const halfway = positions(before.length * 3)
+    expect(distance(entered[index]!, halfway[index]!) / normalStep).toBeCloseTo(0.75, 2)
+    await act(async () => { nextFrame?.(516) })
+    const slowed = positions(before.length * 4)
+    expect(distance(halfway[index]!, slowed[index]!) / normalStep).toBeCloseTo(0.5, 2)
+    now.mockReturnValue(516)
+    await act(async () => {
+      canvas.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }))
+      nextFrame?.(516)
+    })
+    const left = positions(before.length * 5)
+    expect(distance(slowed[index]!, left[index]!) / normalStep).toBeCloseTo(0.5, 2)
+    await act(async () => { nextFrame?.(766) })
+    const restoring = positions(before.length * 6)
+    expect(distance(left[index]!, restoring[index]!) / normalStep).toBeCloseTo(0.75, 2)
+    await act(async () => { nextFrame?.(1016) })
+    const restored = positions(before.length * 7)
+    expect(distance(restoring[index]!, restored[index]!) / normalStep).toBeCloseTo(1, 2)
+    now.mockReturnValue(1016)
+    await act(async () => {
+      canvas.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: restored[index]!.x, clientY: restored[index]!.y }))
+      nextFrame?.(1016)
+    })
+    const reentered = positions(before.length * 8)
+    expect(distance(restored[index]!, reentered[index]!) / normalStep).toBeCloseTo(1, 2)
+    await act(async () => { nextFrame?.(1266) })
+    const slowingAgain = positions(before.length * 9)
+    expect(distance(reentered[index]!, slowingAgain[index]!) / normalStep).toBeCloseTo(0.75, 2)
+    now.mockReturnValue(1266)
+    await act(async () => {
+      canvas.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }))
+      nextFrame?.(1266)
+    })
+    const reversed = positions(before.length * 10)
+    expect(distance(slowingAgain[index]!, reversed[index]!) / normalStep).toBeCloseTo(0.75, 2)
+    await act(async () => { nextFrame?.(1516) })
+    const recovering = positions(before.length * 11)
+    expect(distance(reversed[index]!, recovering[index]!) / normalStep).toBeCloseTo(0.875, 2)
+  })
+  it('opens a graph node in the matching memory list and provides both return paths', async () => {
+    const request = await setup()
+    const context = {
+      setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
+      stroke: vi.fn(), arc: vi.fn(), fill: vi.fn(),
+    } as unknown as CanvasRenderingContext2D
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => context) as unknown as typeof HTMLCanvasElement.prototype.getContext)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 640, bottom: 400, width: 640, height: 400, toJSON: () => ({}),
+    } as DOMRect)
+    vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    await click('返回关系图')
+    const graphNodes = [
+      { name: 'alpha', title: 'Alpha', type: 'reference', scope: 'user', degree: 1 },
+      { name: 'beta', title: 'Beta', type: 'reference', scope: 'user', degree: 1 },
+    ]
+    const graphEdges = [{ from: 'alpha', to: 'beta', score: 80 }]
+    const positioned = relaxGraph(seedGraph(graphNodes), graphEdges)
+    const point = positioned[0]!
+    const projected = projectPoint(rotatePoint(point, -0.22, 0.5016), { width: 640, height: 400, zoom: fitGraphZoom(positioned, { width: 640, height: 400 }) })
+    const canvas = container.querySelector('canvas.dam-wh-graph-canvas') as HTMLCanvasElement
+    canvas.setPointerCapture = vi.fn()
+    await act(async () => {
+      for (const type of ['pointerdown', 'pointerup']) {
+        const event = new MouseEvent(type, { bubbles: true, clientX: projected.x, clientY: projected.y })
+        Object.defineProperty(event, 'pointerId', { value: 1 })
+        canvas.dispatchEvent(event)
+      }
+    })
+
+    expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+    expect(container.textContent).toContain('返回关系图')
+    expect(container.textContent).toContain('返回完整记忆')
+    expect(Array.from(container.querySelectorAll('[aria-label="记忆导航"] button')).map(item => item.textContent)).toEqual(['返回关系图', '返回完整记忆'])
+    expect(container.querySelector('.dam-wh-toolbar--primary')).toBeNull()
+    expect(container.querySelector('.dam-wh-toolbar--secondary')).toBeNull()
+    expect(container.querySelector('[aria-label="记忆范围"]')).toBeNull()
+    expect(container.querySelector('[aria-label="项目会话"]')).toBeNull()
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ query: 'alpha', status: '', type: '' }))
+
+    await click('返回关系图')
+    expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+    await click('查看完整记忆')
+    await click('返回关系图')
+    const canvasAgain = container.querySelector('canvas.dam-wh-graph-canvas') as HTMLCanvasElement
+    canvasAgain.setPointerCapture = vi.fn()
+    await act(async () => {
+      for (const type of ['pointerdown', 'pointerup']) {
+        const event = new MouseEvent(type, { bubbles: true, clientX: projected.x, clientY: projected.y })
+        Object.defineProperty(event, 'pointerId', { value: 1 })
+        canvasAgain.dispatchEvent(event)
+      }
+    })
+    await click('返回完整记忆')
+    expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+    expect(container.querySelector('[aria-label="记忆导航"]')).toBeNull()
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ query: '', status: '', type: '' }))
+  })
+  it('routes project-graph nodes to their own scopes without carrying a project session into user memory', async () => {
+    const request = await setup()
+    const original = request.getMockImplementation()!
+    const graphNodes = [
+      { name: 'alpha', title: 'Alpha', type: 'user', scope: 'user', sourceId: 'user', degree: 1 },
+      { name: 'project-one', title: 'Project One', type: 'project', scope: 'project', sourceId: '--synthetic--', degree: 1 },
+    ]
+    const graphEdges = [{ from: 'user:alpha', to: '--synthetic--:project-one', score: 80 }]
+    request.mockImplementation(async (name: string, data: any, method?: string) => {
+      if (name === 'relatedness.graphAll') return { nodes: graphNodes, edges: graphEdges, thresholds: { weak: 30, strong: 60 } }
+      if (name === 'groups.all' && data.sourceId === '--synthetic--') return { ...listing, records: [{ ...record, name: 'project-one', title: 'Project One', scope: 'project', sourceId: '--synthetic--' }] }
+      return original(name, data, method)
+    })
+    const context = {
+      setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
+      stroke: vi.fn(), arc: vi.fn(), fill: vi.fn(),
+    } as unknown as CanvasRenderingContext2D
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => context) as unknown as typeof HTMLCanvasElement.prototype.getContext)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 640, bottom: 400, width: 640, height: 400, toJSON: () => ({}),
+    } as DOMRect)
+    vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const positioned = relaxGraph(seedGraph(graphNodes), graphEdges)
+    const pick = async (index: number): Promise<void> => {
+      const node = positioned[index]!
+      const point = projectPoint(rotatePoint(node, -0.22, 0.5016), { width: 640, height: 400, zoom: fitGraphZoom(positioned, { width: 640, height: 400 }) })
+      const canvas = container.querySelector('canvas.dam-wh-graph-canvas') as HTMLCanvasElement
+      canvas.setPointerCapture = vi.fn()
+      await act(async () => {
+        for (const type of ['pointerdown', 'pointerup']) {
+          const event = new MouseEvent(type, { bubbles: true, clientX: point.x, clientY: point.y })
+          Object.defineProperty(event, 'pointerId', { value: 1 })
+          canvas.dispatchEvent(event)
+        }
+      })
+    }
+    await click('返回关系图')
+    await pick(1)
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ sourceId: '--synthetic--', query: 'project-one' }))
+    expect(container.textContent).toContain('Project One')
+    await click('返回关系图')
+    await pick(0)
+    const selectedUserCall = request.mock.calls.findLast(([name, data]) => name === 'groups.all' && (data as { query?: string }).query === 'alpha')
+    expect(selectedUserCall?.[1]).toMatchObject({ sourceId: 'user', query: 'alpha' })
+    expect(selectedUserCall?.[1]).not.toHaveProperty('sessionId')
+    expect(container.textContent).toContain('Alpha')
   })
   it('renders the read-only life arc as topic chapters in time order', async () => {
     const request = await setup()
@@ -661,65 +968,22 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     expect(request).toHaveBeenCalledWith('arc.view', expect.objectContaining({ scope: 'user' }), 'POST')
     await click('复习计划')
     expect(container.querySelector('[aria-label="人物弧光"]')).toBeNull()
-    expect(request).toHaveBeenCalledWith('groups.list', expect.objectContaining({ query: 'kaoyan-plan' }))
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ query: 'kaoyan-plan' }))
+    await click('返回完整记忆')
     await click('人物弧光')
     await click('返回列表')
     expect(container.querySelector('[aria-label="人物弧光"]')).toBeNull()
   })
-  it('hides graph, merge and batch entries in the minimal edition', async () => {
-    const request = await setup()
-    request.mockImplementation(async (name: string) => {
-      if (name === 'groups.list') {
-        return {
-          ...listing,
-          edition: 'minimal',
-          features: { reminders: false, autoSummarize: false, autoBackup: false, merge: false, graph: false, importExport: false, migration: false, batch: false },
-        }
-      }
-      return listing
-    })
-    await click('刷新')
-    expect(container.textContent).not.toContain('关系图')
-    expect(container.textContent).not.toContain('人物弧光')
-    expect(container.textContent).not.toContain('重复与合并')
-    expect(container.querySelector('[aria-label="选择 alpha"]')).toBeNull()
-  })
-  it('shows the configured edition label in the storage drawer', async () => {
-    const request = await setup()
-    request.mockImplementation(async (name: string) => {
-      if (name === 'groups.list') return { ...listing, edition: 'standard' }
-      return listing
-    })
-    await click('刷新')
-    const summary = container.querySelector('details.dam-wh-settings > summary') as HTMLElement
-    await act(async () => { summary.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  it('removes tier selection and tier labels from the panel', async () => {
+    await setup()
+    expect(container.querySelector('[aria-label="功能档位"]')).toBeNull()
+    expect(Array.from(container.querySelectorAll('summary')).some(item => item.textContent === '档位')).toBe(false)
+    const settings = container.querySelector('details.dam-wh-settings > summary') as HTMLElement
+    await act(async () => { settings.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     await click('存储')
     const drawer = container.querySelector('[role="dialog"][aria-label="存储"]')
-    expect(drawer).not.toBeNull()
-    expect(drawer!.textContent).toContain('功能档：中功能版')
-    expect(drawer!.textContent).toContain('自动总结：已开启，闲置一小时触发一次')
-  })
-  it('switches edition from the toolbar slider and hides the disabled entries', async () => {
-    let current: 'minimal' | 'standard' | 'full' = 'full'
-    const fullFeatures = { reminders: true, autoSummarize: true, autoBackup: true, merge: true, graph: true, importExport: true, migration: true, batch: true }
-    const minimalFeatures = { reminders: false, autoSummarize: false, autoBackup: false, merge: false, graph: false, importExport: false, migration: false, batch: false }
-    const request = await setup()
-    request.mockImplementation(async (name: string, data?: any) => {
-      if (name === 'groups.list') return { ...listing, edition: current, features: current === 'minimal' ? minimalFeatures : fullFeatures }
-      if (name === 'edition.set') { current = data.edition; return { ok: true, edition: current, features: minimalFeatures } }
-      return listing
-    })
-    await click('刷新')
-    const summary = Array.from(container.querySelectorAll('summary')).find(item => item.textContent === '档位') as HTMLElement
-    expect(summary).toBeTruthy()
-    await act(async () => { summary.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-    expect(container.querySelector('[aria-label="功能档位"]')).not.toBeNull()
-    await field('功能档位', '1')
-    expect(request).toHaveBeenCalledWith('edition.set', { edition: 'minimal' }, 'POST')
-    await click('刷新')
-    const labels = Array.from(container.querySelectorAll('button')).map(item => item.textContent)
-    expect(labels).not.toContain('关系图')
-    expect(labels).not.toContain('重复与合并')
+    expect(drawer?.textContent).not.toContain('功能档')
+    expect(drawer?.textContent).toContain('自动总结：已开启，闲置一小时触发一次')
   })
   it('closes toolbar popovers on outside click and keeps only one open', async () => {
     const request = await setup()
@@ -737,15 +1001,15 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     expect(container.textContent).toContain('内存中 2 个会话')
 
     // 点另一个工具栏按钮:之前的浮层收起,避免两个浮层重叠。
-    const edition = find('档位')
-    await act(async () => { edition.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+    const filter = find('筛选')
+    await act(async () => { filter.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
     expect(summaryOf(summarize).open).toBe(false)
-    await act(async () => { edition.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-    expect(summaryOf(edition).open).toBe(true)
+    await act(async () => { filter.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(summaryOf(filter).open).toBe(true)
 
     // 点空白处:剩下的浮层也收起。
     await act(async () => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
-    expect(summaryOf(edition).open).toBe(false)
+    expect(summaryOf(filter).open).toBe(false)
   })
 
   it('shows a readable label when the host titles a session with a path', async () => {

@@ -10,7 +10,7 @@ import { renderMemoryIndexDetail } from '../src/prompt.ts'
 import type { Config } from '../src/index.ts'
 let root: string, store: MemoryStore
 let routes: Map<string, (r: Request) => Promise<Response>>
-const cwd = 'D:\\synthetic-project', other = 'D:\\another-project'
+let cwd: string, other: string
 const sample = { scope: 'project', sessionId: 's1', name: 'alpha', description: 'synthetic description', body: 'synthetic body', type: 'project', expectedRevision: null }
 function mount(enableUserScope = true, authenticated = true) {
   routes = new Map()
@@ -24,7 +24,7 @@ async function call(route: string, data: Record<string, unknown>, method = 'POST
   const response = await routes.get(route)!(request)
   return { status: response.status, data: await response.json() as any }
 }
-beforeEach(async () => { root = await fs.mkdtemp(join(tmpdir(), 'wh-api-')); store = new MemoryStore(root); mount() })
+beforeEach(async () => { root = await fs.mkdtemp(join(tmpdir(), 'wh-api-')); cwd = join(root, 'synthetic-project'); other = join(root, 'another-project'); store = new MemoryStore(root); mount() })
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }) })
 describe('WH management boundary', () => {
   it('lists only host-confirmed active project sessions', async () => {
@@ -70,6 +70,44 @@ describe('WH management boundary', () => {
     const filtered = await call('groups.list', { scope: 'project', sessionId: 's1', status: 'superseded' }, 'GET')
     expect(filtered.data.records.map((r: { name: string }) => r.name)).toEqual(['alpha'])
     expect(successor.status).toBe(200)
+  })
+  it('keeps superseded and disabled records out of the relationship graph', async () => {
+    const old = await call('memory.write', sample)
+    await call('memory.write', { ...sample, name: 'successor', description: 'current memory' })
+    const muted = await call('memory.write', { ...sample, name: 'muted', description: 'disabled memory' })
+    await store.supersede('alpha', 'project', cwd, old.data.record.revision, 'successor')
+    await call('memory.patch', { scope: 'project', sessionId: 's1', name: 'muted', expectedRevision: muted.data.record.revision, disabled: true })
+    const graph = await call('relatedness.graph', { scope: 'project', sessionId: 's1' })
+    expect(graph.status).toBe(200)
+    expect(graph.data.nodes.map((node: { name: string }) => node.name)).toEqual(['successor'])
+    expect(graph.data.edges).toHaveLength(0)
+    expect((await call('groups.list', { scope: 'project', sessionId: 's1', status: 'superseded' }, 'GET')).data.records).toHaveLength(1)
+  })
+  it('combines verified sources without a session selector and routes same-name records by source', async () => {
+    await store.write({ name: 'shared', description: 'user summary', body: 'personal memory', type: 'user', status: 'verified' }, 'user')
+    await store.write({ name: 'shared', description: 'project summary', body: 'project memory', type: 'project', status: 'verified' }, 'project', cwd)
+    const listed = await call('groups.all', {}, 'GET')
+    expect(listed.status).toBe(200)
+    expect(listed.data.records.filter((record: { name: string }) => record.name === 'shared').map((record: { sourceId: string }) => record.sourceId).sort()).toHaveLength(2)
+    const project = listed.data.records.find((record: { scope: string }) => record.scope === 'project')
+    expect(project.sourceId).toMatch(/^--/)
+    const read = await call('memory.read', { scope: 'project', sourceId: project.sourceId, name: 'shared' }, 'GET')
+    expect(read.status).toBe(200)
+    expect(JSON.stringify(read.data)).toContain('project memory')
+    expect((await call('memory.read', { scope: 'project', sourceId: '--unknown--', name: 'shared' }, 'GET')).status).toBe(403)
+    const filtered = await call('groups.all', { sourceId: project.sourceId }, 'GET')
+    expect(filtered.data.records.map((record: { scope: string }) => record.scope)).toEqual(['project'])
+    const graph = await call('relatedness.graphAll', { threshold: 30 })
+    expect(graph.status).toBe(200)
+    expect(graph.data.nodes.filter((node: { name: string }) => node.name === 'shared')).toHaveLength(2)
+    expect(new Set(graph.data.nodes.map((node: { sourceId: string }) => node.sourceId)).size).toBe(2)
+  })
+  it('orders the full memory list by latest update across sources', async () => {
+    await store.write({ name: 'middle', description: 'middle memory', body: 'middle body', type: 'project', status: 'verified', createdMs: 100, updatedMs: 300 }, 'project', cwd)
+    await store.write({ name: 'newest', description: 'newest memory', body: 'newest body', type: 'user', status: 'verified', createdMs: 200, updatedMs: 400 }, 'user')
+    await store.write({ name: 'oldest', description: 'oldest memory', body: 'oldest body', type: 'user', status: 'verified', createdMs: 50, updatedMs: 100 }, 'user')
+    const listed = await call('groups.all', {}, 'GET')
+    expect(listed.data.records.map((item: { name: string }) => item.name)).toEqual(['newest', 'middle', 'oldest'])
   })
   it('enforces user disable and per-project reads, exports and pagination', async () => {
     await call('memory.write', sample); await call('memory.write', { ...sample, name: 'beta' })

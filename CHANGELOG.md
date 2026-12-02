@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.0.4] — 2026-12-02
+
+- Show one cross-source memory library and relationship graph without the scope or workspace selector. Preserve source identity when opening same-name records and when building Character Arc entries.
+- Keep the graph as the Memory entry page. Put Full Memory before New on the graph toolbar; in record and list views replace it with Return to Graph. Keep list actions in one row and remove duplicate toolbars from graph-opened records.
+- Fit the graph canvas to the desktop window and confine wheel zoom to the graph. Keep the heading, toolbar, graph label and hint aligned with the page.
+- Make the full memory list show up to five cards according to window height. Preserve the page number when the window changes, recalculate page boundaries and total pages, and keep recently updated memories first across sources. Retain the smooth card and page transitions.
+- Keep automatic and manual conversation summarization. This release does not change the underlying memory creation, storage format or summarization policy; further memory behavior changes are reserved for a later version.
+
+## [1.0.3] — 2026-12-01
+
+- Keep graph-picked memory pages to the two direct return buttons, put the full-list actions in one row in the order Return to Graph, New, Summarize, Duplicates/Merge, Filter, Character Arc, and move the scope switch beside the title. Show the project-session selector only for project memories.
+- Size the graph canvas from the available panel height and narrow its maximum width; a non-passive wheel listener confines zoom to the canvas while preserving ordinary scrolling on shorter windows.
+- Keep the graph toolbar to three actions in order: New, Summarize, Character Arc.
+- Open the relationship graph by default when entering the memory panel; the graph offers “查看完整记忆” to reach the list. Opening the panel again starts at the graph.
+- When opening a memory from the graph, retain its scope and add direct “返回关系图” and “返回完整记忆” navigation.
+- Reduce graph hover and rotation churn: keep one animation loop, avoid repeated hover state updates, and reserve the hint line so the page does not reflow as the pointer moves.
+- Linearly slow auto-rotation from normal speed to 50% over 0.5 seconds when the pointer enters the graph, and linearly restore normal speed over 0.5 seconds when it leaves. Reversing direction during a transition starts from the current speed. Dragging still controls rotation directly, and reduced-motion preference remains respected.
+- Keep superseded and disabled source records out of graph nodes and edges. Merged source files remain available for history and undo; graph selections carry their scope and clear list filters.
+- Fit the graph to the canvas on first opening and on resize, with all nodes visible through automatic horizontal rotation.
+- Remove feature tiers and their selector. All services are available; existing `edition` settings are ignored without touching memory files.
+- The initial checkpoint deferred tests as requested; subsequent isolated desktop acceptance and regression checks are recorded in `docs/progress/`.
+
 ## Unreleased
 
 ## [1.0.2] — Local release candidate (not published)

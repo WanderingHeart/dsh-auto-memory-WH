@@ -1,4 +1,4 @@
-# WH 配置（1.0.1）
+# WH 配置（1.0.4）
 
 配置处理先执行宿主 schema 默认值，再统一解析兼容键；验证失败时，在访问存储之前报错。
 
@@ -13,7 +13,6 @@
 | notifyWhale | auto；`auto` 时若检测到小鲸鱼插件的 `window.__dshWhaleNotify`，到期任务额外弹气泡（常驻 + 任务结束音）；`off` 只走宿主投递与会话内注入 |
 | notifyDone | true；长轮次结束后用小鲸鱼气泡提示“这一轮跑完了”，没装小鲸鱼时静默 |
 | notifyDoneMinSeconds | 60；10–3600 整数，只有运行时长达到该秒数的轮次才提示 |
-| edition | full；`minimal` / `standard` / `full` 三档，共用同一份存储，只影响注入预算建议与可选功能。面板工具栏的“档位”滑条可运行时切换，选择写入 `<记忆根>/settings.json` 并优先于本项 |
 | autoSummarize | true（rc.19 起；显式 false 仍关闭） |
 | autoSummarizeMaxMemories | 5 |
 | autoSummarizeMaxTokens | 2048（输出限制，不是总成本） |
@@ -46,21 +45,9 @@ v0.2.0 起，会话结束固化会先过 `autoSummarizeMinTurns` 与 `autoSummar
 - `memory_reminders`（v1.0.0-rc.8）：只读列出本插件创建的提醒，并把 `scheduledAt` 换算成**本机时区**的 `localTime` 一起返回；`timeZone` 是用户机器的 IANA 时区。提醒本身仍由宿主调度器持有，本工具不修改、不删除。宿主自带的 `schedule_list` 由宿主格式化（其 `scheduledAtLocal` 可能是 UTC），需要本地时间时以本工具为准。
 - `notifyWhale`：`auto`（默认，检测到小鲸鱼钩子才弹气泡）/ `off`。
 
-## 功能档位（rc.17 核对）
+## 完整功能
 
-表中“是”表示档位允许，不代表自动总结或备份默认开启。所有档位保留索引注入，仍受 maxBytes（0 关闭）与作用域等配置控制。
-
-三档共用同一份 `memory-wh` 与同一套写入/信任语义，只改变注入预算建议、可选功能与后台任务；随时切换档位不需要迁移，也不会隐藏或改写已有记录。
-
-| 档位 | 索引预算 | 提醒 | 自动固化 | 自动备份 | 近重复/合并 | 关系图 | 导入导出/迁移 | 索引注入 |
-|---|---|---|---|---|---|---|---|---|
-| `minimal` | 2048 | 否 | 否 | 否 | 否 | 否 | 否 | 是 |
-| `standard` | 4096 | 是 | 是 | 是 | 是 | 否 | 是 | 是 |
-| `full`（默认） | 4096 | 是 | 是 | 是 | 是 | 是 | 是 | 是 |
-
-- 未启用的 API 返回 `EDITION_DISABLED`（403），面板隐藏对应入口。
-- 预算列是建议值；实际仍以 `maxBytes` / `auditMaxBytes` 配置为准。
-- `autoSummarize` / `autoBackup` 即使配置为 `true`，在低档位也不会运行。
+插件只提供完整功能，不再区分档位。旧配置中的 `edition` 和旧记忆根中的 `settings.json` 档位值被忽略，不会修改记忆文件。索引预算继续由 `maxBytes` 控制；自动总结和自动备份仍分别由 `autoSummarize`、`autoBackup` 配置控制。
 
 ## 主题与自动合并（v1.0.0-rc.2）
 
@@ -73,4 +60,4 @@ v0.2.0 起，会话结束固化会先过 `autoSummarizeMinTurns` 与 `autoSummar
 
 ## 双层记忆（rc.18）
 
-自动/手动会话总结在一次模型请求中生成项目详情和 userSummary（最多 160 字符）。四种类型均适用。有效概括自动写入用户级；enableUserScope=false 禁止生成和注入该层。rc.19 起 autoSummarize 默认 true，自动路径需 standard/full 档并满足原门槛；手动总结沿用面板入口。autoSummarizeMaxMemories 限制主记录数，每条合格项目记录最多附带一条概括；不额外调用模型，但输出 token 可能略增加。两层共享 maxBytes。无效/缺失概括或写入失败保留项目详情并记录日志，不复制详情兜底。旧记忆不自动回填；面板编辑/导入/归档不自动改写另一层。详见 README 的使用例子。
+自动/手动会话总结在一次模型请求中生成项目详情和 userSummary（最多 160 字符）。四种类型均适用。有效概括自动写入用户级；enableUserScope=false 禁止生成和注入该层。rc.19 起 autoSummarize 默认 true，自动路径需满足轮数和字符门槛；手动总结沿用面板入口。autoSummarizeMaxMemories 限制主记录数，每条合格项目记录最多附带一条概括；不额外调用模型，但输出 token 可能略增加。两层共享 maxBytes。无效/缺失概括或写入失败保留项目详情并记录日志，不复制详情兜底。旧记忆不自动回填；面板编辑/导入/归档不自动改写另一层。详见 README 的使用例子。

@@ -6,6 +6,7 @@
 export interface GraphNodeInput {
   name: string
   scope: string
+  sourceId?: string
   degree: number
   type: string
 }
@@ -64,7 +65,7 @@ function latitudeFor(type: string): number {
 export function seedGraph(nodes: GraphNodeInput[], radius = 1): GraphNode[] {
   const total = Math.max(1, nodes.length)
   return nodes.map((node, index) => {
-    const seed = hashString(node.scope + ':' + node.name)
+    const seed = hashString((node.sourceId ?? node.scope) + ':' + node.name)
     const longitude = (index / total) * Math.PI * 2 + seededUnit(seed) * 0.6
     const latitude = latitudeFor(node.type) + (seededUnit(seed + 7) - 0.5) * 0.5
     const ring = Math.sqrt(Math.max(0.05, 1 - latitude * latitude))
@@ -77,8 +78,8 @@ export function seedGraph(nodes: GraphNodeInput[], radius = 1): GraphNode[] {
   })
 }
 
-function keyOf(scope: string, name: string): string {
-  return scope + ':' + name
+function keyOf(scope: string, name: string, sourceId?: string): string {
+  return (sourceId ?? scope) + ':' + name
 }
 
 /**
@@ -96,7 +97,7 @@ export function relaxGraph(
   if (nodes.length <= 1) return nodes
   const index = new Map<string, number>()
   nodes.forEach((node, position) => {
-    index.set(keyOf(node.scope, node.name), position)
+    index.set(keyOf(node.scope, node.name, node.sourceId), position)
     // buildGraph 的边只带记忆名，这里同时登记裸名，方便直接查找。
     if (!index.has(node.name)) index.set(node.name, position)
   })
@@ -191,4 +192,30 @@ export function projectPoint(
     scale: perspective,
     visible: depth > 0.2,
   }
+}
+
+/** Choose a stable entry zoom that keeps every node inside the current canvas as it turns. */
+export function fitGraphZoom(
+  nodes: GraphPoint[],
+  options: { width: number; height: number; rotationX?: number; margin?: number },
+): number {
+  if (nodes.length === 0) return 1
+  const width = Math.max(1, options.width)
+  const height = Math.max(1, options.height)
+  const margin = Math.max(16, options.margin ?? 28)
+  const safeX = Math.max(1, width / 2 - margin)
+  const safeY = Math.max(1, height / 2 - margin)
+  let zoom = Number.POSITIVE_INFINITY
+  // Sample one revolution. This is only recalculated when the data or canvas size changes.
+  for (let step = 0; step < 48; step += 1) {
+    const angle = step * Math.PI * 2 / 48
+    for (const node of nodes) {
+      const point = projectPoint(rotatePoint(node, options.rotationX ?? -0.22, angle), { width, height })
+      const dx = Math.abs(point.x - width / 2)
+      const dy = Math.abs(point.y - height / 2)
+      if (dx > 0) zoom = Math.min(zoom, safeX / dx)
+      if (dy > 0) zoom = Math.min(zoom, safeY / dy)
+    }
+  }
+  return Number.isFinite(zoom) ? Math.max(0.05, Math.min(2.2, zoom)) : 1
 }
