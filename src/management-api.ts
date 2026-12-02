@@ -449,7 +449,7 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     return buildGraph(records, { threshold })
   })
   /**
-   * v1.0.0-rc.3:人物弧光(roadmap 1.7 P3)——按主题成章、章内按时间串成一条叙事线。
+   * 人物弧光：跨来源当前概览；历史记录按主题和时间保留。
    *
    * 只读:跨用户层与全部项目 scope 合成,不写记忆、不合并、不改信任,也不调用模型。
    * 与关系图共用只读展示能力，不增加额外功能开关。

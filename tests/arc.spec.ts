@@ -18,6 +18,27 @@ function source(over: Partial<ArcSource> = {}): ArcSource {
 }
 
 describe('buildArcView (v1.0.0-rc.3 人物弧光)', () => {
+  it('summarizes current memories across sources and keeps replaced records only in history', () => {
+    const view = buildArcView([
+      source({ name: 'old-goal', topic: '考研', description: '旧目标', status: 'superseded', supersededBy: 'new-goal' }),
+      source({ name: 'hidden-goal', topic: '考研', description: '已经停用的目标', disabled: true }),
+      source({ name: 'new-goal', title: '当前目标', topic: '考研', description: '目标是华中科技大学', status: 'verified', pinned: true }),
+      source({ name: 'study-plan', topic: '考研', description: '基础阶段先补数学', status: 'candidate' }),
+      source({ name: 'project-user', title: '插件进展', topic: '插件', type: 'project', scope: 'user', description: '已经完成关系图界面' }),
+      source({ name: 'project-local', title: '项目进展', topic: '插件', type: 'project', scope: 'project', origin: '工作区', description: '已经完成关系图界面' }),
+      source({ name: 'project-feedback', title: '界面反馈', topic: '插件', type: 'feedback', scope: 'user', description: '画幅需要随窗口变化' }),
+    ], registry, { now: NOW })
+    expect(view.total).toBe(7)
+    expect(view.overview.activeTotal).toBe(5)
+    expect(view.overview.themes.find(section => section.id === '考研')).toMatchObject({ count: 2, summary: '目标是华中科技大学；基础阶段先补数学。' })
+    const project = view.overview.projects.find(section => section.id === '插件')!
+    expect(project.count).toBe(3)
+    expect(project.summary).toContain('已经完成关系图界面')
+    expect(project.summary).toContain('画幅需要随窗口变化')
+    expect(project.highlights).toHaveLength(2)
+    expect(view.chapters.find(chapter => chapter.topic === '考研')!.records.map(record => record.name)).toContain('old-goal')
+  })
+
   it('orders chapters by the registry, then extra topics, with 未归类 last', () => {
     const view = buildArcView([
       source({ name: 'loose', topic: undefined }),

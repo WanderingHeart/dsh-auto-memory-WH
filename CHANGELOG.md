@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.0-rc.1] — 2026-12-02 (isolated preview)
+
+- Open Character Arc with a cross-source overview of current memories, including project progress assembled from project topics across user and project sources.
+- Exclude disabled and superseded records from the current overview while keeping the historical timeline available for inspection.
+- Link each representative point to its original memory. Keep existing automatic and manual conversation summarization unchanged.
+
 ## [1.0.4] — 2026-12-02
 
 - Show one cross-source memory library and relationship graph without the scope or workspace selector. Preserve source identity when opening same-name records and when building Character Arc entries.

@@ -58,10 +58,11 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
-/** v1.0.0-rc.3：人物弧光（只读，按主题成章、章内按时间）。 */
+/** 人物弧光：跨来源当前概览与可展开的历史时间线，均为只读。 */
 interface ArcEntryView { key: string; name: string; sourceId?: string; title: string; description: string; type: string; scope: string; origin: string; originPath?: string; status: string; at: number; updatedMs?: number; supersededBy?: string; supersedes?: string }
 interface ArcChapterView { topic: string; title: string; note?: string; records: ArcEntryView[] }
-interface ArcViewData { chapters: ArcChapterView[]; total: number; skipped: number; truncated: boolean; sources: Array<{ scope: string; slug: string; label: string; path?: string; count: number }>; generatedMs: number }
+interface ArcOverviewSectionView { id: string; title: string; count: number; summary: string; highlights: ArcEntryView[] }
+interface ArcViewData { chapters: ArcChapterView[]; overview: { activeTotal: number; themes: ArcOverviewSectionView[]; projects: ArcOverviewSectionView[] }; total: number; skipped: number; truncated: boolean; sources: Array<{ scope: string; slug: string; label: string; path?: string; count: number }>; generatedMs: number }
 interface MergeMember { name: string; description: string; type: string; status: string; revision: string; updatedMs: number }
 interface MergeCluster { sharedTokens: string[]; suggestedName: string; suggestedType: string; score: number; members: MergeMember[] }
 interface MergeView { scanned: number; clusters: MergeCluster[] }
@@ -365,15 +366,34 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
   return <section aria-label="人物弧光" className="dam-wh-arc">
     <div className="dam-wh-toolbar">
       <strong>人物弧光</strong>
-      <span className="dam-wh-note">{view ? `${view.chapters.length} 个篇章 · ${view.total} 条记忆` : '正在整理…'}</span>
+      <span className="dam-wh-note">{view ? `从全部会话整理 · ${view.overview.activeTotal} 条当前记忆` : '正在整理…'}</span>
       <button className="dam-wh-btn" onClick={onClose}>返回列表</button>
     </div>
     {error && <p role="alert">{error}</p>}
     {view?.truncated && <p role="alert">记录过多，只整理了前 {view.total} 条；弧光是只读视图，不影响存储。</p>}
     {view !== null && view.skipped > 0 && <p className="dam-wh-note">有 {view.skipped} 个文件无法解析或读取，已跳过，未当作有效记忆。</p>}
-    {view && view.sources.length > 0 && <p className="dam-wh-note">来源：{view.sources.map(source => `${source.label} ${source.count}`).join(' · ')}</p>}
     {view && view.chapters.length === 0 && <p role="status">记忆库里还没有记录。</p>}
-    {view?.chapters.map(chapter => <section key={chapter.topic} className="dam-wh-arc-chapter" aria-label={`篇章 ${chapter.title}`}>
+    {view && view.overview.activeTotal > 0 && <section aria-label="记忆概览" className="dam-wh-arc-overview">
+      <h3>记忆概览</h3>
+      <p className="dam-wh-note">从所有来源的当前记忆整理；每一条要点都可点开原始记录核对。</p>
+      {view.overview.projects.length > 0 && <>
+        <h4>项目进展</h4>
+        {view.overview.projects.map(section => <article key={`project:${section.id}`} className="dam-wh-arc-chapter">
+          <h5>{section.title} <span className="dam-wh-badge">{section.count} 条</span></h5>
+          <p>{section.summary}</p>
+          <div className="dam-wh-toolbar">{section.highlights.map(entry => <button key={entry.key} className="dam-wh-btn" onClick={() => onPick(entry)}>{entry.title}</button>)}</div>
+        </article>)}
+      </>}
+      <h4>全部主题</h4>
+      {view.overview.themes.map(section => <article key={`theme:${section.id}`} className="dam-wh-arc-chapter">
+        <h5>{section.title} <span className="dam-wh-badge">{section.count} 条</span></h5>
+        <p>{section.summary}</p>
+        <div className="dam-wh-toolbar">{section.highlights.map(entry => <button key={entry.key} className="dam-wh-btn" onClick={() => onPick(entry)}>{entry.title}</button>)}</div>
+      </article>)}
+    </section>}
+    {view && <details className="dam-wh-arc-timeline"><summary>查看时间线与来源</summary>
+    {view.sources.length > 0 && <p className="dam-wh-note">来源：{view.sources.map(source => `${source.label} ${source.count}`).join(' · ')}</p>}
+    {view.chapters.map(chapter => <section key={chapter.topic} className="dam-wh-arc-chapter" aria-label={`篇章 ${chapter.title}`}>
       <h3>{chapter.title} <span className="dam-wh-badge">{chapter.records.length} 条</span></h3>
       {chapter.note && <p className="dam-wh-note">{chapter.note}</p>}
       <ol className="dam-wh-arc-list">{chapter.records.map(entry => <li key={entry.key}>
@@ -386,7 +406,8 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
         {entry.description && <p className="dam-wh-desc">{entry.description}</p>}
       </li>)}</ol>
     </section>)}
-    {view && <p className="dam-wh-note">按主题成章、章内按时间排序，跨用户层与全部项目；只读，不会修改或合并任何记忆。</p>}
+    <p className="dam-wh-note">时间线按主题成章、章内按时间排序；只读，不会修改或合并任何记忆。</p>
+    </details>}
   </section>
 }
 interface MergeHistoryEntry { id: string; target: string; title: string; at: string; kind: string; sources: string[]; body: string; available: boolean; canUndo: boolean }

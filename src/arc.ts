@@ -1,7 +1,7 @@
 /**
  * v1.0.0-rc.3 人物弧光（roadmap 1.7 P3，只读）。
  *
- * 把记忆按“主题成章、章内按时间”串成一条叙事线，回答“这些东西怎么一步步变成现在”。
+ * 当前概览按主题汇总有效记忆；历史时间线按“主题成章、章内按时间”保留演变过程。
  * 与 v0.10.0 关系图互补：关系图看“此刻谁和谁相关”，弧光看“时间上怎么演变”。
  *
  * 纪律：
@@ -14,7 +14,7 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECT_FILE, errorCode, readRegular } from './storage-safety.ts'
-import { INDEX_FILENAME, parseMemory } from './store.ts'
+import { DEFAULT_IMPORTANCE, INDEX_FILENAME, parseMemory } from './store.ts'
 import { readTopicRegistry, UNCLASSIFIED_TOPIC, type TopicEntry } from './topics.ts'
 import { USER_SCOPE_DIR, type MemoryRecord, type MemoryScope, type MemoryStatus } from './types.ts'
 
@@ -45,6 +45,9 @@ export interface ArcSource {
   originPath?: string
   topic?: string
   status?: MemoryStatus
+  disabled?: boolean
+  pinned?: boolean
+  importance?: number
   createdMs?: number
   updatedMs?: number
   supersededBy?: string
@@ -89,6 +92,7 @@ export interface ArcSourceSummary {
 
 export interface ArcView {
   chapters: ArcChapter[]
+  overview: ArcOverview
   total: number
   /** 解析失败/读取失败而跳过的文件数。 */
   skipped: number
@@ -96,6 +100,23 @@ export interface ArcView {
   truncated: boolean
   sources: ArcSourceSummary[]
   generatedMs: number
+}
+
+export interface ArcOverviewSection {
+  id: string
+  title: string
+  count: number
+  summary: string
+  /** 可回到原始记录核对的代表条目；不返回正文。 */
+  highlights: ArcEntry[]
+}
+
+export interface ArcOverview {
+  /** 当前有效且未静音的记忆数；旧版本仍可在时间线里追溯。 */
+  activeTotal: number
+  themes: ArcOverviewSection[]
+  /** 按项目类型整理，包含写在用户层的项目记忆。 */
+  projects: ArcOverviewSection[]
 }
 
 export interface ArcScan {
@@ -139,6 +160,61 @@ function toEntry(record: ArcSource): ArcEntry {
   }
 }
 
+function overviewScore(record: ArcSource, now: number): number {
+  const importance = record.importance ?? DEFAULT_IMPORTANCE[record.type as keyof typeof DEFAULT_IMPORTANCE] ?? 4
+  const at = record.updatedMs ?? record.createdMs
+  const days = at === undefined ? 0 : Math.max(0, Math.floor((now - at) / 86_400_000))
+  return (record.pinned ? 100 : 0) + importance * Math.pow(0.995, days)
+}
+
+function overviewSections(
+  groups: Map<string, ArcSource[]>,
+  titleOf: (id: string) => string,
+  now: number,
+): ArcOverviewSection[] {
+  return [...groups].map(([id, records]) => {
+    const ranked = [...records].sort((left, right) =>
+      overviewScore(right, now) - overviewScore(left, now)
+      || (right.updatedMs ?? right.createdMs ?? 0) - (left.updatedMs ?? left.createdMs ?? 0)
+      || left.name.localeCompare(right.name))
+    const seen = new Set<string>()
+    const highlights: ArcEntry[] = []
+    const points: string[] = []
+    for (const record of ranked) {
+      const point = (record.description.trim() || record.title?.trim() || record.name).replace(/\s+/gu, ' ').slice(0, 100)
+      const normalized = point.toLocaleLowerCase('zh-CN').replace(/[\s，。；;、.!！?？]/gu, '')
+      if (seen.has(normalized)) continue
+      seen.add(normalized)
+      highlights.push(toEntry(record))
+      points.push(point.replace(/[。；;]+$/u, ''))
+      if (points.length === 3) break
+    }
+    return { id, title: titleOf(id), count: records.length, summary: points.join('；') + (points.length ? '。' : ''), highlights }
+  }).sort((left, right) => right.count - left.count || left.title.localeCompare(right.title, 'zh'))
+}
+
+/** 跨全部来源汇总当前记忆；摘要只由已有描述组成，不推断未写下的事实。 */
+export function buildArcOverview(records: readonly ArcSource[], topics: readonly TopicEntry[], now: number): ArcOverview {
+  const active = records.filter(record => record.status !== 'superseded' && !record.supersededBy && record.disabled !== true)
+  const titles = new Map(topics.map(topic => [topic.id, topic.title]))
+  const themes = new Map<string, ArcSource[]>()
+  const projects = new Map<string, ArcSource[]>()
+  const projectTopics = new Set(active.filter(record => record.type === 'project' && record.topic?.trim()).map(record => record.topic!.trim()))
+  for (const record of active) {
+    const topic = record.topic?.trim() || UNCLASSIFIED_TOPIC
+    const themeRecords = themes.get(topic) ?? []
+    themeRecords.push(record)
+    themes.set(topic, themeRecords)
+    if (record.type === 'project' || projectTopics.has(topic)) {
+      const projectRecords = projects.get(topic) ?? []
+      projectRecords.push(record)
+      projects.set(topic, projectRecords)
+    }
+  }
+  const titleOf = (id: string): string => titles.get(id) ?? id
+  return { activeTotal: active.length, themes: overviewSections(themes, titleOf, now), projects: overviewSections(projects, titleOf, now) }
+}
+
 /**
  * 主题成章、章内按时间排序。
  *
@@ -150,6 +226,7 @@ export function buildArcView(
   topics: readonly TopicEntry[],
   options: { sources?: readonly ArcSourceSummary[]; skipped?: number; truncated?: boolean; now?: number } = {},
 ): ArcView {
+  const now = options.now ?? Date.now()
   const byId = new Map<string, TopicEntry>()
   for (const topic of topics) if (!byId.has(topic.id)) byId.set(topic.id, topic)
   const groups = new Map<string, ArcEntry[]>()
@@ -189,11 +266,12 @@ export function buildArcView(
 
   return {
     chapters,
+    overview: buildArcOverview(records, topics, now),
     total: records.length,
     skipped: options.skipped ?? 0,
     truncated: options.truncated ?? false,
     sources: [...(options.sources ?? [])],
-    generatedMs: options.now ?? Date.now(),
+    generatedMs: now,
   }
 }
 
@@ -209,6 +287,9 @@ function toSource(record: MemoryRecord, origin: string, originPath: string | und
     ...(originPath !== undefined ? { originPath } : {}),
     ...(record.topic !== undefined ? { topic: record.topic } : {}),
     ...(record.status !== undefined ? { status: record.status } : {}),
+    ...(record.disabled === true ? { disabled: true } : {}),
+    ...(record.pinned === true ? { pinned: true } : {}),
+    ...(record.importance !== undefined ? { importance: record.importance } : {}),
     ...(record.createdMs !== undefined ? { createdMs: record.createdMs } : {}),
     ...(record.updatedMs !== undefined ? { updatedMs: record.updatedMs } : {}),
     ...(record.supersededBy !== undefined ? { supersededBy: record.supersededBy } : {}),

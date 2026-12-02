@@ -39,6 +39,13 @@ async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: 
     if (name === 'relatedness.forRecord') return { target: { name: 'alpha', scope: 'user' }, items: [{ name: 'beta', scope: 'user', score: 72, strength: 'strong', reasons: ['记录之间显式引用 +40', '标题/名称共享关键词 +17'] }], thresholds: { weak: 30, strong: 60 } }
     if (name === 'relatedness.graphAll') return { nodes: [{ name: 'alpha', title: 'Alpha', type: 'reference', scope: 'user', degree: 1 }, { name: 'beta', title: 'Beta', type: 'reference', scope: 'user', degree: 1 }], edges: [{ from: 'alpha', to: 'beta', score: 80 }], thresholds: { weak: 30, strong: 60 } }
     if (name === 'arc.view') return {
+      overview: { activeTotal: 3, projects: [], themes: [
+        { id: '考研', title: '考研', count: 2, summary: '决定考华科；基础阶段。', highlights: [
+          { key: 'user:kaoyan-start', name: 'kaoyan-start', title: '考研启动', description: '决定考华科', type: 'user', scope: 'user', origin: '个人', status: 'verified', at: 1793000000000 },
+          { key: 'user:kaoyan-plan', name: 'kaoyan-plan', title: '复习计划', description: '基础阶段', type: 'user', scope: 'user', origin: '个人', status: 'candidate', at: 1794000000000 },
+        ] },
+        { id: '未归类', title: '未归类', count: 1, summary: 'synthetic loose。', highlights: [] },
+      ] },
       chapters: [
         { topic: '考研', title: '考研', note: '升学目标', records: [
           { key: 'user:kaoyan-start', name: 'kaoyan-start', title: '考研启动', description: '决定考华科', type: 'user', scope: 'user', origin: '个人', status: 'verified', at: 1793000000000, supersedes: 'kaoyan-old' },
@@ -951,13 +958,17 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     expect(selectedUserCall?.[1]).not.toHaveProperty('sessionId')
     expect(container.textContent).toContain('Alpha')
   })
-  it('renders the read-only life arc as topic chapters in time order', async () => {
+  it('shows a cross-session overview first and keeps the historical timeline available', async () => {
     const request = await setup()
     await click('人物弧光')
     const arc = container.querySelector('[aria-label="人物弧光"]')
     expect(arc).not.toBeNull()
-    expect(arc!.textContent).toContain('2 个篇章 · 3 条记忆')
-    expect(arc!.textContent).toContain('来源：个人 2')
+    expect(arc!.textContent).toContain('从全部会话整理 · 3 条当前记忆')
+    expect(arc!.textContent).toContain('决定考华科；基础阶段。')
+    const timeline = arc!.querySelector('details.dam-wh-arc-timeline') as HTMLDetailsElement
+    expect(timeline.open).toBe(false)
+    await act(async () => { timeline.open = true })
+    expect(timeline.textContent).toContain('来源：个人 2')
     const chapters = Array.from(arc!.querySelectorAll('section.dam-wh-arc-chapter'))
     expect(chapters.map(chapter => chapter.querySelector('h3')!.textContent)).toEqual(['考研 2 条', '未归类 1 条'])
     const titles = Array.from(chapters[0].querySelectorAll('button.dam-wh-arc-title')).map(entry => entry.textContent)
