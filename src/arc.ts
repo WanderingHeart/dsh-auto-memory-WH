@@ -1,7 +1,7 @@
 /**
  * v1.0.0-rc.3 人物弧光（roadmap 1.7 P3，只读）。
  *
- * 当前概览按主题汇总有效记忆；历史时间线按“主题成章、章内按时间”保留演变过程。
+ * 当前概览按人物、项目及其他记忆分组；历史时间线按“主题成章、章内按时间”保留演变过程。
  * 与 v0.10.0 关系图互补：关系图看“此刻谁和谁相关”，弧光看“时间上怎么演变”。
  *
  * 纪律：
@@ -114,9 +114,10 @@ export interface ArcOverviewSection {
 export interface ArcOverview {
   /** 当前有效且未静音的记忆数；旧版本仍可在时间线里追溯。 */
   activeTotal: number
-  themes: ArcOverviewSection[]
-  /** 按项目类型整理，包含写在用户层的项目记忆。 */
+  profile: ArcOverviewSection[]
+  /** 项目来源与明确的项目主题；未归类的个人记忆不能混入。 */
   projects: ArcOverviewSection[]
+  other: ArcOverviewSection[]
 }
 
 export interface ArcScan {
@@ -193,26 +194,41 @@ function overviewSections(
   }).sort((left, right) => right.count - left.count || left.title.localeCompare(right.title, 'zh'))
 }
 
-/** 跨全部来源汇总当前记忆；摘要只由已有描述组成，不推断未写下的事实。 */
+/** 跨全部来源汇总当前记忆；每条记录只进一个概览分组，不推断未写下的事实。 */
 export function buildArcOverview(records: readonly ArcSource[], topics: readonly TopicEntry[], now: number): ArcOverview {
-  const active = records.filter(record => record.status !== 'superseded' && !record.supersededBy && record.disabled !== true)
+  const active = records.filter(record => record.status !== 'superseded' && record.status !== 'disputed' && !record.supersededBy && record.disabled !== true)
   const titles = new Map(topics.map(topic => [topic.id, topic.title]))
-  const themes = new Map<string, ArcSource[]>()
+  const profile = new Map<string, ArcSource[]>()
   const projects = new Map<string, ArcSource[]>()
-  const projectTopics = new Set(active.filter(record => record.type === 'project' && record.topic?.trim()).map(record => record.topic!.trim()))
+  const other = new Map<string, ArcSource[]>()
+  const sectionTitles = new Map<string, string>()
+  const projectTopics = new Set(active.filter(record => record.type === 'project' && record.topic?.trim() && record.topic?.trim() !== UNCLASSIFIED_TOPIC).map(record => record.topic!.trim()))
   for (const record of active) {
     const topic = record.topic?.trim() || UNCLASSIFIED_TOPIC
-    const themeRecords = themes.get(topic) ?? []
-    themeRecords.push(record)
-    themes.set(topic, themeRecords)
-    if (record.type === 'project' || projectTopics.has(topic)) {
-      const projectRecords = projects.get(topic) ?? []
-      projectRecords.push(record)
-      projects.set(topic, projectRecords)
+    const isProject = record.type === 'project' || record.scope === 'project' || (topic !== UNCLASSIFIED_TOPIC && projectTopics.has(topic))
+    const target = isProject ? projects : record.type === 'user' || record.type === 'feedback' ? profile : other
+    let id: string
+    let title: string
+    if (isProject && topic === UNCLASSIFIED_TOPIC && record.scope === 'project') {
+      id = `source:${record.sourceId ?? record.originPath ?? record.origin}`
+      title = record.origin
+    } else if (isProject && topic === UNCLASSIFIED_TOPIC) {
+      id = 'user-projects'
+      title = '项目记忆'
+    } else if (topic !== UNCLASSIFIED_TOPIC) {
+      id = `topic:${topic}`
+      title = titles.get(topic) ?? topic
+    } else {
+      id = `type:${record.type}`
+      title = ({ user: '关于你', feedback: '偏好与纠正', reference: '参考资料', task: '待办事项' } as Record<string, string>)[record.type] ?? '其他记忆'
     }
+    sectionTitles.set(id, title)
+    const list = target.get(id) ?? []
+    list.push(record)
+    target.set(id, list)
   }
-  const titleOf = (id: string): string => titles.get(id) ?? id
-  return { activeTotal: active.length, themes: overviewSections(themes, titleOf, now), projects: overviewSections(projects, titleOf, now) }
+  const titleOf = (id: string): string => sectionTitles.get(id) ?? id
+  return { activeTotal: active.length, profile: overviewSections(profile, titleOf, now), projects: overviewSections(projects, titleOf, now), other: overviewSections(other, titleOf, now) }
 }
 
 /**

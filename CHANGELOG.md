@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.0-rc.3] — 2026-12-02 (isolated preview)
+
+- Separate the Character Arc overview into personal facts and preferences, project progress, and other memories without repeating the same record in multiple sections.
+- Group unclassified project memories by their actual project source. Do not sweep unclassified personal memories into project progress; omit disputed records from the current overview.
+- Clarify that the overview summarizes saved memories from conversations, including newly saved automatic or manual summaries, rather than reading every conversation transcript directly.
+
 ## [1.1.0-rc.2] — 2026-12-02 (isolated preview)
 
 - Open Character Arc with a cross-source overview of current memories, including project progress assembled from project topics across user and project sources.

@@ -30,13 +30,32 @@ describe('buildArcView (v1.0.0-rc.3 人物弧光)', () => {
     ], registry, { now: NOW })
     expect(view.total).toBe(7)
     expect(view.overview.activeTotal).toBe(5)
-    expect(view.overview.themes.find(section => section.id === '考研')).toMatchObject({ count: 2, summary: '目标是华中科技大学；基础阶段先补数学。' })
-    const project = view.overview.projects.find(section => section.id === '插件')!
+    expect(view.overview.profile.find(section => section.id === 'topic:考研')).toMatchObject({ count: 2, summary: '目标是华中科技大学；基础阶段先补数学。' })
+    const project = view.overview.projects.find(section => section.id === 'topic:插件')!
     expect(project.count).toBe(3)
     expect(project.summary).toContain('已经完成关系图界面')
     expect(project.summary).toContain('画幅需要随窗口变化')
     expect(project.highlights).toHaveLength(2)
     expect(view.chapters.find(chapter => chapter.topic === '考研')!.records.map(record => record.name)).toContain('old-goal')
+  })
+
+  it('keeps unclassified personal memories out of project progress and assigns each record once', () => {
+    const view = buildArcView([
+      source({ name: 'about-me', type: 'user', description: '我是学生' }),
+      source({ name: 'preference', type: 'feedback', description: '优先给出可执行步骤' }),
+      source({ name: 'project-note', type: 'project', scope: 'project', sourceId: '--demo--', origin: 'demo', description: '完成初版' }),
+      source({ name: 'project-feedback', type: 'feedback', scope: 'project', sourceId: '--demo--', origin: 'demo', description: '需要改进布局' }),
+      source({ name: 'user-project', type: 'project', description: '跨项目摘要' }),
+      source({ name: 'reference', type: 'reference', description: '参考文档' }),
+      source({ name: 'disputed', type: 'user', status: 'disputed', description: '有争议的内容' }),
+    ], [], { now: NOW })
+    expect(view.overview.activeTotal).toBe(6)
+    expect(view.overview.profile.map(section => section.title)).toEqual(['关于你', '偏好与纠正'])
+    expect(view.overview.projects.map(section => [section.title, section.count])).toEqual([['demo', 2], ['项目记忆', 1]])
+    expect(view.overview.projects.map(section => section.summary).join(' ')).not.toContain('我是学生')
+    expect(view.overview.other.map(section => section.title)).toEqual(['参考资料'])
+    const represented = [...view.overview.profile, ...view.overview.projects, ...view.overview.other].reduce((sum, section) => sum + section.count, 0)
+    expect(represented).toBe(view.overview.activeTotal)
   })
 
   it('orders chapters by the registry, then extra topics, with 未归类 last', () => {

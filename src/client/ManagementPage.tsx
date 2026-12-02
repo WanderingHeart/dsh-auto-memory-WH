@@ -62,7 +62,7 @@ function formatBytes(bytes: number): string {
 interface ArcEntryView { key: string; name: string; sourceId?: string; title: string; description: string; type: string; scope: string; origin: string; originPath?: string; status: string; at: number; updatedMs?: number; supersededBy?: string; supersedes?: string }
 interface ArcChapterView { topic: string; title: string; note?: string; records: ArcEntryView[] }
 interface ArcOverviewSectionView { id: string; title: string; count: number; summary: string; highlights: ArcEntryView[] }
-interface ArcViewData { chapters: ArcChapterView[]; overview: { activeTotal: number; themes: ArcOverviewSectionView[]; projects: ArcOverviewSectionView[] }; total: number; skipped: number; truncated: boolean; sources: Array<{ scope: string; slug: string; label: string; path?: string; count: number }>; generatedMs: number }
+interface ArcViewData { chapters: ArcChapterView[]; overview: { activeTotal: number; profile: ArcOverviewSectionView[]; projects: ArcOverviewSectionView[]; other: ArcOverviewSectionView[] }; total: number; skipped: number; truncated: boolean; sources: Array<{ scope: string; slug: string; label: string; path?: string; count: number }>; generatedMs: number }
 interface MergeMember { name: string; description: string; type: string; status: string; revision: string; updatedMs: number }
 interface MergeCluster { sharedTokens: string[]; suggestedName: string; suggestedType: string; score: number; members: MergeMember[] }
 interface MergeView { scanned: number; clusters: MergeCluster[] }
@@ -363,10 +363,15 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
     return () => { alive = false }
   }, [request, target])
   const when = (at: number): string => at > 0 ? new Date(at).toLocaleDateString('zh-CN') : '时间未知'
+  const renderSections = (sections: ArcOverviewSectionView[], kind: string): ReactNode => sections.map(section => <article key={`${kind}:${section.id}`} className="dam-wh-arc-chapter">
+    <h5>{section.title} <span className="dam-wh-badge">{section.count} 条</span></h5>
+    <p>{section.summary}</p>
+    <div className="dam-wh-toolbar">{section.highlights.map(entry => <button key={entry.key} className="dam-wh-btn" onClick={() => onPick(entry)}>{entry.title}</button>)}</div>
+  </article>)
   return <section aria-label="人物弧光" className="dam-wh-arc">
     <div className="dam-wh-toolbar">
       <strong>人物弧光</strong>
-      <span className="dam-wh-note">{view ? `从全部会话整理 · ${view.overview.activeTotal} 条当前记忆` : '正在整理…'}</span>
+      <span className="dam-wh-note">{view ? `汇总已保存的记忆 · ${view.overview.activeTotal} 条当前记忆` : '正在整理…'}</span>
       <button className="dam-wh-btn" onClick={onClose}>返回列表</button>
     </div>
     {error && <p role="alert">{error}</p>}
@@ -375,21 +380,19 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
     {view && view.chapters.length === 0 && <p role="status">记忆库里还没有记录。</p>}
     {view && view.overview.activeTotal > 0 && <section aria-label="记忆概览" className="dam-wh-arc-overview">
       <h3>记忆概览</h3>
-      <p className="dam-wh-note">从所有来源的当前记忆整理；每一条要点都可点开原始记录核对。</p>
+      <p className="dam-wh-note">汇总各会话已保存的记忆；自动或手动总结产生的新记忆保存后也会出现在这里。要点可点开原始记录核对。</p>
+      {view.overview.profile.length > 0 && <>
+        <h4>关于你与偏好</h4>
+        {renderSections(view.overview.profile, 'profile')}
+      </>}
       {view.overview.projects.length > 0 && <>
         <h4>项目进展</h4>
-        {view.overview.projects.map(section => <article key={`project:${section.id}`} className="dam-wh-arc-chapter">
-          <h5>{section.title} <span className="dam-wh-badge">{section.count} 条</span></h5>
-          <p>{section.summary}</p>
-          <div className="dam-wh-toolbar">{section.highlights.map(entry => <button key={entry.key} className="dam-wh-btn" onClick={() => onPick(entry)}>{entry.title}</button>)}</div>
-        </article>)}
+        {renderSections(view.overview.projects, 'project')}
       </>}
-      <h4>全部主题</h4>
-      {view.overview.themes.map(section => <article key={`theme:${section.id}`} className="dam-wh-arc-chapter">
-        <h5>{section.title} <span className="dam-wh-badge">{section.count} 条</span></h5>
-        <p>{section.summary}</p>
-        <div className="dam-wh-toolbar">{section.highlights.map(entry => <button key={entry.key} className="dam-wh-btn" onClick={() => onPick(entry)}>{entry.title}</button>)}</div>
-      </article>)}
+      {view.overview.other.length > 0 && <>
+        <h4>其他记忆</h4>
+        {renderSections(view.overview.other, 'other')}
+      </>}
     </section>}
     {view && <details className="dam-wh-arc-timeline"><summary>查看时间线与来源</summary>
     {view.sources.length > 0 && <p className="dam-wh-note">来源：{view.sources.map(source => `${source.label} ${source.count}`).join(' · ')}</p>}
