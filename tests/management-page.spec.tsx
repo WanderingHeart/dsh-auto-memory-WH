@@ -39,6 +39,7 @@ async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: 
     if (name === 'relatedness.forRecord') return { target: { name: 'alpha', scope: 'user' }, items: [{ name: 'beta', scope: 'user', score: 72, strength: 'strong', reasons: ['记录之间显式引用 +40', '标题/名称共享关键词 +17'] }], thresholds: { weak: 30, strong: 60 } }
     if (name === 'relatedness.graphAll') return { nodes: [{ name: 'alpha', title: 'Alpha', type: 'reference', scope: 'user', degree: 1 }, { name: 'beta', title: 'Beta', type: 'reference', scope: 'user', degree: 1 }], edges: [{ from: 'alpha', to: 'beta', score: 80 }], thresholds: { weak: 30, strong: 60 } }
     if (name === 'arc.view') return {
+      narrative: null, modelAvailable: true, modelName: 'synthetic-model',
       overview: { activeTotal: 3, projects: [{ id: 'source:demo', title: 'demo', count: 1, summary: 'synthetic loose。', highlights: [] }], profile: [
         { id: 'topic:考研', title: '考研', count: 2, summary: '决定考华科；基础阶段。', highlights: [
           { key: 'user:kaoyan-start', name: 'kaoyan-start', title: '考研启动', description: '决定考华科', type: 'user', scope: 'user', origin: '个人', status: 'verified', at: 1793000000000 },
@@ -56,6 +57,9 @@ async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: 
       ],
       total: 3, sources: [{ scope: 'user', slug: '_user', label: '个人', count: 2 }], skipped: 0, truncated: false, generatedMs: 1,
     }
+    if (name === 'arc.generate') return { narrative: { fingerprint: 'synthetic', generatedMs: 2, sections: [
+      { kind: 'about', title: '学习目标', text: '目前计划考华中科技大学。', sourceKeys: ['user:kaoyan-start'] },
+    ] } }
     if (name === 'backup.status') return { enabled: true, intervalHours: 24, keep: 5, last: { createdAt: '2026-11-06T00:00:00.000Z', files: 9 } }
     if (name === 'export.markdown') return { format: 'wh-markdown-export', version: 1, scope: 'user', files: [{name:'alpha.md',content:'synthetic',bytes:9,sha256:'synthetic-hash'}] }
     if (name === 'export.package') return { format: 'wh-memory-export', version: 1, scope: 'user', checksum: 'abc123def456', records: [] }
@@ -983,6 +987,17 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     await click('人物弧光')
     await click('返回列表')
     expect(container.querySelector('[aria-label="人物弧光"]')).toBeNull()
+  })
+  it('shows a manually generated narrative with a link back to its source memory', async () => {
+    const request = await setup()
+    await click('人物弧光')
+    await click('生成概览')
+    const narrative = container.querySelector('[aria-label="长期概览"]')!
+    expect(narrative.textContent).toContain('目前计划考华中科技大学。')
+    expect((container.querySelector('details.dam-wh-arc-classified') as HTMLDetailsElement).open).toBe(false)
+    expect(request).toHaveBeenCalledWith('arc.generate', expect.objectContaining({ scope: 'user' }), 'POST')
+    await click('考研启动')
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ query: 'kaoyan-start' }))
   })
   it('removes tier selection and tier labels from the panel', async () => {
     await setup()

@@ -17,6 +17,7 @@ import { PROJECT_FILE, errorCode, readRegular } from './storage-safety.ts'
 import { DEFAULT_IMPORTANCE, INDEX_FILENAME, parseMemory } from './store.ts'
 import { readTopicRegistry, UNCLASSIFIED_TOPIC, type TopicEntry } from './topics.ts'
 import { USER_SCOPE_DIR, type MemoryRecord, type MemoryScope, type MemoryStatus } from './types.ts'
+import { currentArcSources } from './arc-narrative.ts'
 
 /** 单次合成的记录上限：弧光是只读视图，宁可截断也不把整棵记忆树读进内存。 */
 export const MAX_ARC_RECORDS = 2000
@@ -196,7 +197,7 @@ function overviewSections(
 
 /** 跨全部来源汇总当前记忆；每条记录只进一个概览分组，不推断未写下的事实。 */
 export function buildArcOverview(records: readonly ArcSource[], topics: readonly TopicEntry[], now: number): ArcOverview {
-  const active = records.filter(record => record.status !== 'superseded' && record.status !== 'disputed' && !record.supersededBy && record.disabled !== true)
+  const active = currentArcSources(records)
   const titles = new Map(topics.map(topic => [topic.id, topic.title]))
   const profile = new Map<string, ArcSource[]>()
   const projects = new Map<string, ArcSource[]>()

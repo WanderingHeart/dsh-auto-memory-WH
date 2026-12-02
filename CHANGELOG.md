@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.0-rc.5] — 2026-12-02 (isolated preview)
+
+- Collapse the extractive category view after a model-generated narrative is available, keeping the source-linked categories one click away instead of showing duplicate summaries together.
+
+## [1.1.0-rc.4] — 2026-12-02 (isolated preview)
+
+- Add an optional, manually triggered Character Arc narrative using the model selected by the most recently active DSH conversation. It reads current memory titles and descriptions, never conversation transcripts or memory bodies.
+- Require every generated section to link to saved source memories. Reject incomplete, invalid or oversized responses rather than presenting unsupported claims as a complete overview.
+- Reuse a generated overview only while the desktop plugin is running and the source-memory fingerprint remains unchanged. Keep the existing automatic and manual conversation summarization unchanged.
+
 ## [1.1.0-rc.3] — 2026-12-02 (isolated preview)
 
 - Separate the Character Arc overview into personal facts and preferences, project progress, and other memories without repeating the same record in multiple sections.

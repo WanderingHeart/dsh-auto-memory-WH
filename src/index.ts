@@ -287,6 +287,7 @@ export function apply(ctx: Context, input: ConfigInput): void {
       consolidation: () => consolidation.stats(),
       consolidationSessions: limit => consolidation.recent(limit),
       consolidationRun: sessionId => consolidation.summarize(sessionId as Parameters<typeof consolidation.summarize>[0]),
+      arcModelRoute: () => consolidation.arcModelRoute(),
     consolidationDiagnostics: () => consolidation.diagnostics(),
       autoMerge: {
         scan: (scope, cwd) => autoMerger.scan(scope, cwd),

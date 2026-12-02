@@ -62,7 +62,8 @@ function formatBytes(bytes: number): string {
 interface ArcEntryView { key: string; name: string; sourceId?: string; title: string; description: string; type: string; scope: string; origin: string; originPath?: string; status: string; at: number; updatedMs?: number; supersededBy?: string; supersedes?: string }
 interface ArcChapterView { topic: string; title: string; note?: string; records: ArcEntryView[] }
 interface ArcOverviewSectionView { id: string; title: string; count: number; summary: string; highlights: ArcEntryView[] }
-interface ArcViewData { chapters: ArcChapterView[]; overview: { activeTotal: number; profile: ArcOverviewSectionView[]; projects: ArcOverviewSectionView[]; other: ArcOverviewSectionView[] }; total: number; skipped: number; truncated: boolean; sources: Array<{ scope: string; slug: string; label: string; path?: string; count: number }>; generatedMs: number }
+interface ArcNarrativeView { fingerprint: string; generatedMs: number; sections: Array<{ kind: 'about' | 'preferences' | 'projects' | 'other'; title: string; text: string; sourceKeys: string[] }> }
+interface ArcViewData { chapters: ArcChapterView[]; overview: { activeTotal: number; profile: ArcOverviewSectionView[]; projects: ArcOverviewSectionView[]; other: ArcOverviewSectionView[] }; narrative: ArcNarrativeView | null; modelAvailable: boolean; modelName: string | null; total: number; skipped: number; truncated: boolean; sources: Array<{ scope: string; slug: string; label: string; path?: string; count: number }>; generatedMs: number }
 interface MergeMember { name: string; description: string; type: string; status: string; revision: string; updatedMs: number }
 interface MergeCluster { sharedTokens: string[]; suggestedName: string; suggestedType: string; score: number; members: MergeMember[] }
 interface MergeView { scanned: number; clusters: MergeCluster[] }
@@ -349,13 +350,15 @@ function MemoryGraphView({ request, onPick }: { request: MemoryFace['request']; 
 function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFace['request']; target: { scope: Scope; sessionId?: string }; onPick: (entry: ArcEntryView) => void; onClose: () => void }): ReactNode {
   const [view, setView] = useState<ArcViewData | null>(null)
   const [error, setError] = useState('')
+  const [narrative, setNarrative] = useState<ArcNarrativeView | null>(null)
+  const [generating, setGenerating] = useState(false)
   useEffect(() => {
     let alive = true
     setError('')
     void (async () => {
       try {
         const result = await request('arc.view', { ...target }, 'POST') as ArcViewData
-        if (alive) setView(result)
+        if (alive) { setView(result); setNarrative(result.narrative) }
       } catch (failure) {
         if (alive) setError(message(failure))
       }
@@ -363,6 +366,19 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
     return () => { alive = false }
   }, [request, target])
   const when = (at: number): string => at > 0 ? new Date(at).toLocaleDateString('zh-CN') : '时间未知'
+  const generateNarrative = async (): Promise<void> => {
+    setError('')
+    setGenerating(true)
+    try {
+      const result = await request('arc.generate', { ...target }, 'POST') as { narrative: ArcNarrativeView }
+      setNarrative(result.narrative)
+    } catch (failure) {
+      setError(message(failure))
+    } finally {
+      setGenerating(false)
+    }
+  }
+  const entryByKey = new Map(view?.chapters.flatMap(chapter => chapter.records.map(entry => [entry.key, entry] as const)) ?? [])
   const renderSections = (sections: ArcOverviewSectionView[], kind: string): ReactNode => sections.map(section => <article key={`${kind}:${section.id}`} className="dam-wh-arc-chapter">
     <h5>{section.title} <span className="dam-wh-badge">{section.count} 条</span></h5>
     <p>{section.summary}</p>
@@ -378,8 +394,25 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
     {view?.truncated && <p role="alert">记录过多，只整理了前 {view.total} 条；弧光是只读视图，不影响存储。</p>}
     {view !== null && view.skipped > 0 && <p className="dam-wh-note">有 {view.skipped} 个文件无法解析或读取，已跳过，未当作有效记忆。</p>}
     {view && view.chapters.length === 0 && <p role="status">记忆库里还没有记录。</p>}
-    {view && view.overview.activeTotal > 0 && <section aria-label="记忆概览" className="dam-wh-arc-overview">
-      <h3>记忆概览</h3>
+    {view && view.overview.activeTotal > 0 && <section aria-label="长期概览" className="dam-wh-arc-overview">
+      <div className="dam-wh-toolbar">
+        <h3>长期概览</h3>
+        <button className="dam-wh-btn" disabled={generating || !view.modelAvailable || view.truncated} title={!view.modelAvailable ? '请先在 DSH 会话中选择可用模型' : undefined} onClick={() => { void generateNarrative() }}>{generating ? '整理中…' : narrative ? '重新整理' : '生成概览'}</button>
+      </div>
+      <p className="dam-wh-note">手动生成时，会把当前记忆的标题和摘要交给最近活跃会话所选模型{view.modelName ? `（${view.modelName}）` : ''}；可能产生模型费用。结果可点开依据核对，只在本次运行中复用，不会写回记忆。</p>
+      {!view.modelAvailable && <p className="dam-wh-note">当前没有可用模型；选择模型后重新打开人物弧光即可生成。</p>}
+      {narrative?.sections.map((section, index) => <article key={`${section.kind}:${index}`} className="dam-wh-arc-chapter">
+        <h5>{section.title}</h5>
+        <p>{section.text}</p>
+        <div className="dam-wh-toolbar">{section.sourceKeys.map(key => {
+          const entry = entryByKey.get(key)
+          return entry ? <button key={key} className="dam-wh-btn" onClick={() => onPick(entry)}>{entry.title}</button> : null
+        })}</div>
+      </article>)}
+    </section>}
+    {view && view.overview.activeTotal > 0 && <details className="dam-wh-arc-classified" open={!narrative}>
+      <summary>{narrative ? '查看分类记忆' : '分类记忆'}</summary>
+      <section aria-label="记忆概览" className="dam-wh-arc-overview">
       <p className="dam-wh-note">汇总各会话已保存的记忆；自动或手动总结产生的新记忆保存后也会出现在这里。要点可点开原始记录核对。</p>
       {view.overview.profile.length > 0 && <>
         <h4>关于你与偏好</h4>
@@ -393,7 +426,8 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
         <h4>其他记忆</h4>
         {renderSections(view.overview.other, 'other')}
       </>}
-    </section>}
+      </section>
+    </details>}
     {view && <details className="dam-wh-arc-timeline"><summary>查看时间线与来源</summary>
     {view.sources.length > 0 && <p className="dam-wh-note">来源：{view.sources.map(source => `${source.label} ${source.count}`).join(' · ')}</p>}
     {view.chapters.map(chapter => <section key={chapter.topic} className="dam-wh-arc-chapter" aria-label={`篇章 ${chapter.title}`}>

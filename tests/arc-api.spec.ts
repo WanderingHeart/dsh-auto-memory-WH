@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { registerMemoryApi } from '../src/memory-api.ts'
 import type { ManagementConfig } from '../src/management-api.ts'
 import { MemoryStore } from '../src/store.ts'
@@ -13,13 +14,13 @@ let routes: Map<string, (r: Request) => Promise<Response>>
 
 const cwd = 'D:\\synthetic-arc'
 
-function mount(config: Partial<ManagementConfig> = {}) {
+function mount(config: Partial<ManagementConfig> = {}, llm?: { stream: (request: GenerateOptions) => AsyncIterable<unknown> }) {
   routes = new Map()
   const connection = {
     requestRejection: () => undefined,
     fetch: { register: (route: { path: string; fetch: (r: Request) => Promise<Response> }) => { routes.set(route.path.split('/').pop()!, route.fetch); return () => {} } },
   }
-  registerMemoryApi({ get: () => connection } as unknown as Context, store, root, {
+  registerMemoryApi({ get: (name: string) => name === 'connection' ? connection : name === 'llm' ? llm : undefined } as unknown as Context, store, root, {
     maxBytes: 4096,
     enableUserScope: true,
     resolveProject: () => cwd,
@@ -79,5 +80,37 @@ describe('arc.view route (v1.0.0-rc.3)', () => {
     mount()
     const response = await call('arc.view', { scope: 'user' })
     expect(response.status).toBe(200)
+  })
+})
+
+describe('arc.generate route (v1.1.0)', () => {
+  it('generates a source-linked overview only on request and invalidates it when memory changes', async () => {
+    const calls: GenerateOptions[] = []
+    const output = JSON.stringify({ sections: [{ kind: 'about', title: '学习计划', text: '用户正在复习。', sourceKeys: ['user:kaoyan-plan'] }] })
+    mount({ arcModelRoute: () => ({ provider: 'synthetic-provider', model: 'synthetic-model', sessionId: 's1' }) }, {
+      async *stream(request) {
+        calls.push(request)
+        yield { type: 'block-start' as const, index: 0, blockType: 'text' as const }
+        yield { type: 'text-delta' as const, index: 0, text: output }
+        yield { type: 'finish' as const, reason: { kind: 'stop' as const } }
+      },
+    })
+    expect((await call('arc.view', { scope: 'user' })).data.narrative).toBeNull()
+    expect(calls).toHaveLength(0)
+    const generated = await call('arc.generate', { scope: 'user' })
+    expect(generated).toMatchObject({ status: 200, data: { narrative: expect.anything() } })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ provider: 'synthetic-provider', model: 'synthetic-model', maxTokens: 2400 })
+    expect(JSON.stringify(calls[0])).not.toContain('secret body')
+    expect((await call('arc.view', { scope: 'user' })).data.narrative).toMatchObject({ sections: [{ text: '用户正在复习。' }] })
+    await store.write({ name: 'new-fact', description: '新增记忆', type: 'user', body: 'synthetic' }, 'user')
+    expect((await call('arc.view', { scope: 'user' })).data.narrative).toBeNull()
+  })
+
+  it('does not call a model when no active route exists', async () => {
+    mount()
+    const response = await call('arc.generate', { scope: 'user' })
+    expect(response.status).toBe(400)
+    expect(response.data.code).toBe('MODEL_UNAVAILABLE')
   })
 })

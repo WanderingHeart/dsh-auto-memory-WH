@@ -137,6 +137,8 @@ export const PANEL_CSS = `
 .dam-wh-arc-overview .dam-wh-arc-chapter h5{margin:0;font-size:14px;}
 .dam-wh-arc-overview .dam-wh-arc-chapter p{margin:0;line-height:1.5;}
 .dam-wh-arc-overview .dam-wh-toolbar{gap:6px;}
+.dam-wh-arc-classified>summary{cursor:pointer;font-weight:600;}
+.dam-wh-arc-classified[open]>.dam-wh-arc-overview{margin-top:8px;}
 .dam-wh-arc-timeline summary{cursor:pointer;font-weight:600;}
 .dam-wh-arc-timeline[open]>.dam-wh-arc-chapter{margin-top:10px;}
 .dam-wh-arc-chapter{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);}

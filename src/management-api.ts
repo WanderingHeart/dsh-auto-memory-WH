@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
+import { BlockAssembler, createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -30,6 +31,7 @@ import {
   type RelatednessRecord,
 } from './relatedness.ts'
 import { buildArcView, scanArc } from './arc.ts'
+import { arcNarrativePrompt, parseArcNarrative, prepareArcNarrative, type ArcNarrative } from './arc-narrative.ts'
 
 const MEMORY_TYPES: MemoryType[] = ['user', 'feedback', 'project', 'reference']
 
@@ -58,6 +60,7 @@ export interface ManagementConfig {
   consolidationSessions?: (limit: number) => ConsolidationSessionInfo[]
   consolidationRun?: (sessionId: string) => Promise<ConsolidationRunOutcome>
   consolidationDiagnostics?: () => ConsolidationDiagnostics
+  arcModelRoute?: () => { provider: string; model: string; sessionId: string } | undefined
   /** v1.0.0-rc.4:主题感知的自动合并(同主题≥60 自动、提供撤销);未注入时不显示入口。 */
   autoMerge?: {
     scan: (scope: MemoryScope, cwd?: string) => Promise<MergeScan>
@@ -80,6 +83,8 @@ const common = ['scope', 'sessionId', 'sourceId']
 export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string, config: ManagementConfig): void {
   const connection = ctx.get('connection')
   if (!connection) return
+  let cachedNarrative: ArcNarrative | null = null
+  let narrativeBusy = false
   const json = (value: unknown, status = 200): Response => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
   const scopeOf = (data: Record<string, unknown>): { scope: MemoryScope; cwd?: string } => {
     if (data.scope !== 'user' && data.scope !== 'project') throw new ApiError('INVALID_INPUT', '请选择用户或项目范围。')
@@ -456,11 +461,53 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
    */
   route('arc.view', 'POST', [...common], async () => {
     const scan = await scanArc(root)
-    return buildArcView(scan.records, scan.topics, {
+    const view = buildArcView(scan.records, scan.topics, {
       sources: scan.sources,
       skipped: scan.skipped,
       truncated: scan.truncated,
     })
+    const input = prepareArcNarrative(scan.records)
+    const modelRoute = config.arcModelRoute?.()
+    return {
+      ...view,
+      narrative: cachedNarrative?.fingerprint === input.fingerprint ? cachedNarrative : null,
+      modelAvailable: Boolean(ctx.get('llm') && modelRoute),
+      modelName: modelRoute?.model ?? null,
+    }
+  })
+  route('arc.generate', 'POST', [...common], async () => {
+    if (narrativeBusy) throw new ApiError('BUSY', '人物弧光正在整理，请稍候。', 409)
+    const llm = ctx.get('llm')
+    const route = config.arcModelRoute?.()
+    if (!llm || !route) throw new ApiError('MODEL_UNAVAILABLE', '当前没有可用的会话模型；请先在 DSH 会话中选择模型。', 400)
+    const scan = await scanArc(root)
+    const input = prepareArcNarrative(scan.records)
+    if (scan.truncated || input.tooLarge) throw new ApiError('QUOTA_EXCEEDED', '当前记忆太多，无法一次完整整理；不会生成片面的概览。', 413)
+    if (input.items.length === 0) throw new ApiError('NOT_FOUND', '当前没有可整理的记忆。', 400)
+    narrativeBusy = true
+    try {
+      const assembler = new BlockAssembler()
+      const request: GenerateOptions = {
+        provider: route.provider,
+        model: route.model,
+        messages: [createUserMessage({ content: [{ type: 'text', text: arcNarrativePrompt(input) }], source: { kind: 'dsh-auto-memory-wh' } })],
+        maxTokens: 2400,
+        sessionId: route.sessionId as GenerateOptions['sessionId'],
+      }
+      try {
+        for await (const chunk of llm.stream(request)) assembler.push(chunk)
+      } catch {
+        throw new ApiError('LLM_ERROR', '模型整理失败，请稍后重试。', 502)
+      }
+      if (assembler.finish.kind !== 'stop') throw new ApiError('LLM_ERROR', '模型未完整返回概览，请重试。', 502)
+      const raw = assembler.blocks().filter((block): block is { type: 'text'; text: string } => block.type === 'text').map(block => block.text).join('\n')
+      const narrative = parseArcNarrative(raw, input)
+      if (!narrative) throw new ApiError('INVALID_OUTPUT', '模型未给出可核对的概览，请重试。', 502)
+      cachedNarrative = narrative
+      return { narrative }
+    } finally {
+      narrativeBusy = false
+    }
   })
   route('backup.status', 'GET', [], async () => {
     const settings = config.autoBackup ?? { enabled: false, intervalHours: 24, keep: 5 }
