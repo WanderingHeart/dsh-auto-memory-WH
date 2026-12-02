@@ -1,19 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { MemoryFace } from './index.ts'
-import { projectPoint, relaxGraph, rotatePoint, seedGraph, type GraphNode, type GraphPoint } from './graph.ts'
-import { editionProfile, type Edition, type EditionFeatures } from '../editions.ts'
+import { fitGraphZoom, projectPoint, relaxGraph, rotatePoint, seedGraph, type GraphNode, type GraphPoint } from './graph.ts'
+import { MEMORY_FEATURES, type MemoryFeatures } from '../features.ts'
 type Scope = 'user' | 'project'
-interface GraphNodeView { name: string; title: string; type: string; scope: string; degree: number }
+interface GraphNodeView { name: string; title: string; type: string; scope: string; sourceId?: string; degree: number }
 interface GraphEdgeView { from: string; to: string; score: number }
 interface GraphView { nodes: GraphNodeView[]; edges: GraphEdgeView[]; thresholds: { weak: number; strong: number } }
-interface GraphPick { scope: Scope; name: string; sessionId?: string }
-interface Row { name: string; title?: string; description: string; type: string; body?: string; revision: string; status: string; pinned?: boolean; disabled?: boolean; trustReason?: string; supersededBy?: string; supersedes?: string; topic?: string; dueAt?: number; remindAt?: number; priority?: number; taskStatus?: string }
-interface ListResult { records: Row[]; total: number; issues: string[]; maxBytes: number; storage: { root: string; rootSource?: string; readOnly: boolean; reason?: string; formatVersion: number | null; lastBackup: string | null }; audit: { degraded: boolean; dropped: number; pending: number; maxBytes: number; retentionDays: number }; schedule?: { available: boolean; mapped: number; lastReconcileAt?: number; lastError?: string }; consolidation?: { enabled: boolean; idleMinutes?: number; runs: number; lastAt?: number; lastOutcome?: string; lastCreated: number; lastUpdated: number; lastSkipped: number; totals?: { written: number; skipped: number } }; edition?: Edition; features?: EditionFeatures }
+interface GraphPick { scope: Scope; name: string; sourceId?: string }
+interface Row { name: string; scope?: Scope; sourceId?: string; title?: string; description: string; type: string; body?: string; revision: string; status: string; pinned?: boolean; disabled?: boolean; trustReason?: string; supersededBy?: string; supersedes?: string; topic?: string; dueAt?: number; remindAt?: number; priority?: number; taskStatus?: string }
+interface ListResult { records: Row[]; total: number; offset: number; limit: number; issues: string[]; maxBytes: number; storage: { root: string; rootSource?: string; readOnly: boolean; reason?: string; formatVersion: number | null; lastBackup: string | null }; audit: { degraded: boolean; dropped: number; pending: number; maxBytes: number; retentionDays: number }; schedule?: { available: boolean; mapped: number; lastReconcileAt?: number; lastError?: string }; consolidation?: { enabled: boolean; idleMinutes?: number; runs: number; lastAt?: number; lastOutcome?: string; lastCreated: number; lastUpdated: number; lastSkipped: number; totals?: { written: number; skipped: number } }; features?: MemoryFeatures }
 /** v0.12.0：宿主没给 features（旧 mock/旧宿主）时按全功能渲染，保持既有测试不变。 */
-const FULL_FEATURES: EditionFeatures = { reminders: true, autoSummarize: true, autoBackup: true, merge: true, graph: true, importExport: true, migration: true, batch: true }
-/** v0.12.1：档位滑条顺序——左低、中、右高。 */
-const EDITION_ORDER: Edition[] = ['minimal', 'standard', 'full']
 /** v0.12.3：工具栏「总结」浮层里的候选会话。 */
 interface SummarySession { id: string; cwd?: string; title?: string; lastActivityAt: number; lines: number }
 interface SummaryDiagnostics { captures: number; routes: number; agents: number; autoSummarize: boolean }
@@ -62,21 +59,29 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 /** v1.0.0-rc.3：人物弧光（只读，按主题成章、章内按时间）。 */
-interface ArcEntryView { key: string; name: string; title: string; description: string; type: string; scope: string; origin: string; originPath?: string; status: string; at: number; updatedMs?: number; supersededBy?: string; supersedes?: string }
+interface ArcEntryView { key: string; name: string; sourceId?: string; title: string; description: string; type: string; scope: string; origin: string; originPath?: string; status: string; at: number; updatedMs?: number; supersededBy?: string; supersedes?: string }
 interface ArcChapterView { topic: string; title: string; note?: string; records: ArcEntryView[] }
 interface ArcViewData { chapters: ArcChapterView[]; total: number; skipped: number; truncated: boolean; sources: Array<{ scope: string; slug: string; label: string; path?: string; count: number }>; generatedMs: number }
 interface MergeMember { name: string; description: string; type: string; status: string; revision: string; updatedMs: number }
 interface MergeCluster { sharedTokens: string[]; suggestedName: string; suggestedType: string; score: number; members: MergeMember[] }
 interface MergeView { scanned: number; clusters: MergeCluster[] }
 interface MetricsView { metrics: { writes: number; writeErrors: number; lockTimeouts: number; busyErrors: number; avgWriteMs: number; maxWriteMs: number; recoveries: number; backups: number; startedAt: number }; audit: { degraded: boolean; dropped: number; pending: number }; storage: { root: string; readOnly: boolean; formatVersion: number | null } }
-interface Draft { row: Row; scope: Scope; sessionId: string; expectedRevision: string | null; body: string }
+interface Draft { row: Row; scope: Scope; sourceId?: string; expectedRevision: string | null; body: string }
 export type MemoryPageProps = PropsRuntime<'main'> & PropsLocale<'autoMemoryWH'> & MemoryFace
 const statusLabels: Record<string, string> = { candidate: '自动记录', verified: '系统确认', legacy: '旧记录', disputed: '有争议', superseded: '已取代' }
 // v0.9.0: 任务提醒只存在宿主原生“自动化任务”，面板不再编辑任务字段。
 const MEMORY_TYPE_OPTIONS = ['user', 'feedback', 'project', 'reference'] as const
 const typeLabels: Record<string, string> = { user: '用户', feedback: '反馈', project: '项目', reference: '参考' }
-/** 每页条数（v0.6.0 从 25 收紧到 5，面板更接近“卡片流”）。 */
-const PAGE_SIZE = 5
+const MAX_PAGE_SIZE = 5
+const LIST_BATCH_SIZE = MAX_PAGE_SIZE * 2
+/** 容量只在越过阈值一段距离后变化，避免拖动窗口时反复增减卡片。 */
+function pageSizeForHeight(height: number, current?: number): number {
+  const next = Math.max(1, Math.min(MAX_PAGE_SIZE, Math.floor((height - 90) / 170)))
+  if (current === undefined || next === current) return next
+  if (next > current && height < 90 + 170 * (current + 1) + 20) return current
+  if (next < current && height >= 90 + 170 * current - 20) return current
+  return next
+}
 const exclusionLabels: Record<string, string> = { ...statusLabels, disabled: '已静音', stale: '已过期', budget: '超过预算' }
 function message(error: unknown): string {
   if (error instanceof TypeError && /fetch|network/i.test(error.message)) return '连接中断，请保留草稿并在恢复连接后重试。'
@@ -125,10 +130,10 @@ const typeColors: Record<string, string> = { user: '#4f7cff', feedback: '#f2994a
 
 /** v0.10.0：关系图——自绘 3D 投影，无第三方依赖。 */
 function graphNodeKey(node: Pick<GraphNodeView, 'scope' | 'name'>): string {
-  return `${node.scope}:${node.name}`
+  return `${('sourceId' in node && node.sourceId) || node.scope}:${node.name}`
 }
 
-function MemoryGraphView({ request, target, onPick, onClose }: { request: MemoryFace['request']; target: { scope: Scope; sessionId?: string }; onPick: (node: GraphNodeView) => void; onClose: () => void }): ReactNode {
+function MemoryGraphView({ request, onPick }: { request: MemoryFace['request']; onPick: (node: GraphNodeView) => void }): ReactNode {
   const [view, setView] = useState<GraphView | null>(null)
   const [error, setError] = useState('')
   const [hover, setHover] = useState<string | null>(null)
@@ -141,6 +146,7 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
   const pointerInsideRef = useRef(false)
   const speedTransitionRef = useRef({ from: 1, to: 1, startedAt: 0 })
   const zoomRef = useRef(1)
+  const fitRef = useRef({ width: 0, height: 0, zoom: 1 })
   const dragRef = useRef<{ x: number; y: number; moved: number } | null>(null)
   const speedAt = (time: number): number => {
     const { from, to, startedAt } = speedTransitionRef.current
@@ -163,16 +169,18 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
     setError('')
     void (async () => {
       try {
-        const result = await request('relatedness.graph', { ...target, threshold: 30 }, 'POST') as GraphView
+        const result = await request('relatedness.graphAll', { threshold: 30 }, 'POST') as GraphView
         if (!alive) return
         setView(result)
         nodesRef.current = relaxGraph(seedGraph(result.nodes), result.edges)
+        fitRef.current = { width: 0, height: 0, zoom: 1 }
+        zoomRef.current = 1
       } catch (failure) {
         if (alive) setError(message(failure))
       }
     })()
     return () => { alive = false }
-  }, [request, target])
+  }, [request])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -183,7 +191,7 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
     let running = true
     const reduced = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     const edgesByKey = view.edges.map(edge => ({ ...edge, fromKey: edge.from, toKey: edge.to }))
-    const names = new Set(view.nodes.map(node => node.name))
+    const names = new Set(view.nodes.map(graphNodeKey))
 
     const draw = (time = performance.now()): void => {
       if (!running) return
@@ -191,6 +199,9 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
       const ratio = window.devicePixelRatio || 1
       const width = Math.max(300, Math.round(rect.width))
       const height = Math.max(300, Math.round(rect.height))
+      if (fitRef.current.width !== width || fitRef.current.height !== height) {
+        fitRef.current = { width, height, zoom: fitGraphZoom(nodesRef.current, { width, height, rotationX: rotationRef.current.x }) }
+      }
       if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
         canvas.width = Math.round(width * ratio)
         canvas.height = Math.round(height * ratio)
@@ -201,8 +212,8 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
       const rotation = rotationRef.current
       const projected = new Map<string, { x: number; y: number; depth: number; scale: number }>()
       for (const node of nodesRef.current) {
-        const point = projectPoint(rotatePoint({ x: node.x, y: node.y, z: node.z }, rotation.x, rotation.y), { width, height, zoom: zoomRef.current })
-        projected.set(`${node.scope}:${node.name}`, point)
+        const point = projectPoint(rotatePoint({ x: node.x, y: node.y, z: node.z }, rotation.x, rotation.y), { width, height, zoom: fitRef.current.zoom * zoomRef.current })
+        projected.set(graphNodeKey(node), point)
       }
       projectedRef.current = projected
       const pointer = pointerRef.current
@@ -221,8 +232,8 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
       }
       for (const edge of edgesByKey) {
         if (!names.has(edge.from) || !names.has(edge.to)) continue
-        const fromNode = view.nodes.find(node => node.name === edge.from)
-        const toNode = view.nodes.find(node => node.name === edge.to)
+        const fromNode = view.nodes.find(node => graphNodeKey(node) === edge.from)
+        const toNode = view.nodes.find(node => graphNodeKey(node) === edge.to)
         const a = fromNode && projected.get(graphNodeKey(fromNode))
         const b = toNode && projected.get(graphNodeKey(toNode))
         if (!a || !b || !a.scale || !b.scale) continue
@@ -234,11 +245,11 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
         ctx.lineTo(b.x, b.y)
         ctx.stroke()
       }
-      const ordered = [...nodesRef.current].sort((left, right) => (projected.get(`${left.scope}:${left.name}`)?.depth ?? 0) - (projected.get(`${right.scope}:${right.name}`)?.depth ?? 0))
+      const ordered = [...nodesRef.current].sort((left, right) => (projected.get(graphNodeKey(left))?.depth ?? 0) - (projected.get(graphNodeKey(right))?.depth ?? 0))
       for (const node of ordered) {
-        const point = projected.get(`${node.scope}:${node.name}`)
+        const point = projected.get(graphNodeKey(node))
         if (!point) continue
-        const active = hoverRef.current === `${node.scope}:${node.name}`
+        const active = hoverRef.current === graphNodeKey(node)
         const radius = (3 + Math.min(6, node.degree * 0.9)) * (0.7 + point.scale * 0.35)
         ctx.beginPath()
         ctx.arc(point.x, point.y, radius, 0, Math.PI * 2)
@@ -256,6 +267,18 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
     }
     draw()
     return () => { running = false; window.cancelAnimationFrame(frame) }
+  }, [view])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || !view?.nodes.length) return
+    const handleWheel = (event: WheelEvent): void => {
+      event.preventDefault()
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1)
+      zoomRef.current = Math.max(0.5, Math.min(2.2, zoomRef.current - delta * 0.0012))
+    }
+    canvas.addEventListener('wheel', handleWheel, { passive: false })
+    return () => canvas.removeEventListener('wheel', handleWheel)
   }, [view])
 
   const pickAt = (clientX: number, clientY: number): GraphNodeView | null => {
@@ -277,11 +300,10 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
   return <section aria-label="关系图" className="dam-wh-graph">
     <div className="dam-wh-toolbar">
       <strong>关系图</strong>
-      <span className="dam-wh-note">{view ? `${view.nodes.length} 条记忆 · ${view.edges.length} 条关联 · 阈值 ${view.thresholds.weak} 分` : '正在计算…'}</span>
-      <button className="dam-wh-btn" onClick={onClose}>查看完整记忆</button>
+      <span className="dam-wh-note">{view ? `${view.edges.length} 条关联 · 阈值 ${view.thresholds.weak} 分` : '正在计算…'}</span>
     </div>
     {error && <p role="alert">{error}</p>}
-    {view && view.nodes.length === 0 && <p>这个范围还没有可展示的记忆。</p>}
+    {view && view.nodes.length === 0 && <p>记忆库里还没有可展示的记忆。</p>}
     {view && view.nodes.length > 0 && <>
       <canvas ref={canvasRef} className="dam-wh-graph-canvas"
         onPointerEnter={() => setPointerInside(true)}
@@ -310,7 +332,6 @@ function MemoryGraphView({ request, target, onPick, onClose }: { request: Memory
         onPointerLeave={() => { dragRef.current = null; pointerRef.current = null; setPointerInside(false); updateHover(null) }}
         onLostPointerCapture={() => { dragRef.current = null }}
         onPointerCancel={() => { dragRef.current = null; pointerRef.current = null; setPointerInside(false); updateHover(null) }}
-        onWheel={event => { event.preventDefault(); zoomRef.current = Math.max(0.5, Math.min(2.2, zoomRef.current - event.deltaY * 0.0012)) }}
       />
       <p className="dam-wh-graph-hint" aria-live="polite" aria-atomic="true">{hovered?.title ?? hovered?.name ?? '\u00a0'}</p>
       <p className="dam-wh-note">拖拽旋转、滚轮缩放、点击节点跳到该条记忆；颜色按类型区分。该视图只读，不会修改或合并任何记忆。</p>
@@ -371,10 +392,17 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
 interface MergeHistoryEntry { id: string; target: string; title: string; at: string; kind: string; sources: string[]; body: string; available: boolean; canUndo: boolean }
 
 export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
-  const [scope, setScope] = useState<Scope>('user')
-  const [sessionId, setSessionId] = useState('')
+  const scope: Scope = 'user'
+  const sessionId = ''
   const [query, setQuery] = useState(''), [status, setStatus] = useState(''), [type, setType] = useState('')
   const [offset, setOffset] = useState(0), [refresh, setRefresh] = useState(0)
+  const [pageSize, setPageSize] = useState(() => pageSizeForHeight(window.innerHeight))
+  const pageSizeRef = useRef(pageSize)
+  const [displayedOffset, setDisplayedOffset] = useState(0)
+  const [renderCount, setRenderCount] = useState(pageSize)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const listCacheRef = useRef(new Map<string, ListResult>())
+  const prefetchingRef = useRef(new Map<string, Promise<ListResult>>())
   const [data, setData] = useState<ListResult | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [loading, setLoading] = useState(false)
@@ -396,7 +424,6 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const [backupNote, setBackupNote] = useState<string | null>(null)
   const [migration, setMigration] = useState<{ legacyFiles: number; targetFiles: number; guidance: string } | null>(null)
   const [backupInfo, setBackupInfo] = useState<{ enabled: boolean; intervalHours: number; keep: number; last: { createdAt: string; files: number } | null } | null>(null)
-  const [sessions, setSessions] = useState<Array<{ id: string; cwd: string }>>([])
   const [panel, setPanel] = useState<PanelKind | null>(null)
   const [graphOpen, setGraphOpen] = useState(true)
   const [graphPick, setGraphPick] = useState<GraphPick | null>(null)
@@ -408,20 +435,18 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const [dragging, setDragging] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [filterOpen, setFilterOpen] = useState(false)
-  const [editionOpen, setEditionOpen] = useState(false)
   // v0.12.3：工具栏「总结」浮层——列出最近活跃、有未固化内容的会话。
   const [summaryOpen, setSummaryOpen] = useState(false)
   const [summarySessions, setSummarySessions] = useState<SummarySession[] | null>(null)
   const [summaryDiag, setSummaryDiag] = useState<SummaryDiagnostics | null>(null)
   const [summaryRunning, setSummaryRunning] = useState<string | null>(null)
   const [summaryNote, setSummaryNote] = useState('')
-  /** 上一次列表查询的“过滤条件+页码”快照：只有它变化才清空列表。 */
-  const lastListKeyRef = useRef('')
+  /** 过滤条件变化才清空列表；分页和窗口尺寸变化继续显示当前卡片。 */
+  const lastListFilterRef = useRef('')
   const titleInputRef = useRef<HTMLInputElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const settingsRef = useRef<HTMLDetailsElement>(null)
   const filterRef = useRef<HTMLDetailsElement>(null)
-  const editionRef = useRef<HTMLDetailsElement>(null)
   const summaryRef = useRef<HTMLDetailsElement>(null)
   const transferInputRef = useRef<HTMLInputElement>(null)
   const drawerRef = useRef<HTMLElement>(null)
@@ -435,9 +460,13 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const returnFocusPendingRef = useRef(false)
   const saveFocusRef = useRef<HTMLElement | null>(null)
   const targetScope = graphPick?.scope ?? scope
-  const targetSessionId = graphPick ? (graphPick.scope === 'project' ? graphPick.sessionId ?? sessionId : '') : sessionId
-  const target = useMemo(() => ({ scope: targetScope, ...(targetSessionId ? { sessionId: targetSessionId } : {}) }), [targetScope, targetSessionId])
-  const visibleRecords = data?.records.filter(record => !graphPick || record.name === graphPick.name) ?? []
+  const targetSourceId = graphPick?.sourceId
+  const target = useMemo(() => ({ scope: targetScope, ...(targetSourceId ? { sourceId: targetSourceId } : {}) }), [targetScope, targetSourceId])
+  const rowTarget = (row: Row): { scope: Scope; sourceId?: string } => ({ scope: row.scope ?? 'user', ...(row.sourceId ? { sourceId: row.sourceId } : {}) })
+  const rowKey = (row: Row): string => `${row.sourceId ?? row.scope ?? 'user'}:${row.name}`
+  const visibleRecords = graphPick
+    ? data?.records.filter(record => rowKey(record) === `${graphPick.sourceId ?? graphPick.scope}:${graphPick.name}`) ?? []
+    : data?.records.slice(Math.max(0, displayedOffset - data.offset), Math.max(0, displayedOffset - data.offset) + renderCount) ?? []
   const closeGraphRecord = (returnToGraph: boolean): void => {
     setGraphPick(null)
     setDraft(null)
@@ -452,6 +481,38 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       setOffset(0)
     }
   }
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const measure = (): void => {
+      const height = root.getBoundingClientRect().height || window.innerHeight
+      const next = pageSizeForHeight(height, pageSizeRef.current)
+      const previous = pageSizeRef.current
+      if (next === previous) return
+      pageSizeRef.current = next
+      setPageSize(next)
+      setOffset(current => Math.floor(current / previous) * next)
+    }
+    measure()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(root)
+    window.addEventListener('resize', measure)
+    return () => { observer?.disconnect(); window.removeEventListener('resize', measure) }
+  }, [])
+  const previousDisplayedOffsetRef = useRef(displayedOffset)
+  useEffect(() => {
+    if (previousDisplayedOffsetRef.current !== displayedOffset) {
+      previousDisplayedOffsetRef.current = displayedOffset
+      setRenderCount(pageSize)
+      return
+    }
+    if (pageSize >= renderCount || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setRenderCount(pageSize)
+      return
+    }
+    const timer = window.setTimeout(() => setRenderCount(pageSize), 180)
+    return () => window.clearTimeout(timer)
+  }, [pageSize, displayedOffset, renderCount])
   useEffect(() => {
     if (!historyOpen) return
     let alive = true
@@ -473,7 +534,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   }, [historyOpen])
   // v0.6.1:质量体检结果按记录名并入列表,每条下面直接显示,不必再翻到底部
   const qualityIssues = new Map((quality?.records ?? []).map(record => [record.name, record.issues]))
-  const reload = useCallback(() => setRefresh(n => n + 1), [])
+  const reload = useCallback(() => { listCacheRef.current.clear(); setRefresh(n => n + 1) }, [])
   /** v0.8.8：打开功能面板时保留设置菜单，并把面板悬浮在菜单左侧（像右键子菜单）。 */
   const openPanel = (next: PanelKind): void => {
     const menu = settingsRef.current?.querySelector('.dam-wh-settings-menu') as HTMLElement | null
@@ -493,13 +554,12 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       const settings = settingsRef.current
       const inSettings = settings?.contains(node) ?? false
       const inDrawer = drawerRef.current?.contains(node) ?? false
-      // v0.12.4：工具栏浮层（筛选/档位/总结）互斥——点任何一个按钮或空白处，
+      // 工具栏浮层互斥：点其它按钮或空白处会收起旧浮层。
       // 先收起所有不包含点击目标的 details，避免两个浮层叠在一起。
       for (const menu of Array.from(document.querySelectorAll<HTMLDetailsElement>('details.dam-wh-filter[open]'))) {
         if (menu.contains(node)) continue
         menu.removeAttribute('open')
         if (menu === filterRef.current) setFilterOpen(false)
-        if (menu === editionRef.current) setEditionOpen(false)
         if (menu === summaryRef.current) setSummaryOpen(false)
       }
       if (inSettings || inDrawer) return
@@ -530,10 +590,6 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         filterRef.current?.removeAttribute('open')
         setFilterOpen(false)
       }
-      if (editionOpen) {
-        editionRef.current?.removeAttribute('open')
-        setEditionOpen(false)
-      }
       if (summaryOpen) {
         summaryRef.current?.removeAttribute('open')
         setSummaryOpen(false)
@@ -542,7 +598,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown) }
-  }, [historyOpen, draft, mergeRows, status, type, searchOpen, settingsOpen, filterOpen, editionOpen, summaryOpen, panel])
+  }, [historyOpen, draft, mergeRows, status, type, searchOpen, settingsOpen, filterOpen, summaryOpen, panel])
   useEffect(() => {
     if (draft && !editorWasOpenRef.current) editorFocusPendingRef.current = true
     if (!draft && editorWasOpenRef.current) {
@@ -573,30 +629,51 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   }
   useEffect(() => {
     let live = true
-    const sync = () => { void request('sessions.active', {}).then(value => {
-      if (!live) return
-      const active = (value as { sessions: Array<{ id: string; cwd: string }> }).sessions
-      setSessions(active)
-      setSessionId(current => current && !active.some(item => item.id === current) ? '' : current)
-      reload()
-    }).catch(error => { if (live) setError(message(error)) }) }
-    sync()
-    const timer = setInterval(sync, 15_000)
-    return () => { live = false; clearInterval(timer) }
-  }, [request, reload])
-  useEffect(() => {
-    let live = true
-    // v0.6.0：只有过滤条件/页码变化才清空列表。定时刷新与手动刷新保留旧列表，
-    // 否则列表被卸载、页面变矮，浏览器会把滚动位置夹回顶部。
-    const key = `${targetScope}|${targetSessionId}|${query}|${status}|${type}|${offset}`
-    const switched = lastListKeyRef.current !== key
-    lastListKeyRef.current = key
+    const filterKey = JSON.stringify([query, status, type, graphPick?.sourceId ?? '', graphPick?.name ?? ''])
+    const switchedFilter = lastListFilterRef.current !== filterKey
+    lastListFilterRef.current = filterKey
+    if (switchedFilter) setData(null)
+    const prefix = `${filterKey}|${refresh}|`
+    const cached = Array.from(listCacheRef.current.entries()).find(([key, result]) => key.startsWith(prefix)
+      && result.offset <= offset
+      && (offset + pageSize <= result.offset + result.records.length || result.offset + result.records.length >= result.total))?.[1]
+    if (cached) {
+      setData(cached)
+      setDisplayedOffset(offset)
+      setLoading(false)
+      return () => { live = false }
+    }
     setLoading(true)
-    if (switched) setData(null)
-    if (targetScope === 'project' && !targetSessionId) { setLoading(false); return }
-    void request('groups.list', { scope: targetScope, ...(targetSessionId ? { sessionId: targetSessionId } : {}), query, status, type, offset, limit: PAGE_SIZE }).then(value => { if (live) { setData(value as ListResult); setLoading(false) } }).catch(err => { if (live) { setError(message(err)); setLoading(false) } })
+    // 换页时保留上一页，直到新批次到齐；一次读取当前页和相邻页。
+    const key = `${prefix}${offset}`
+    const pending = prefetchingRef.current.get(key)
+    const load = pending ?? request('groups.all', { query, status, type, offset, limit: LIST_BATCH_SIZE, ...(graphPick?.sourceId ? { sourceId: graphPick.sourceId } : {}) })
+      .then(value => ({ ...(value as ListResult), offset, limit: LIST_BATCH_SIZE }))
+    void load.then(result => {
+      if (!live) return
+      listCacheRef.current.set(key, result)
+      if (listCacheRef.current.size > 4) listCacheRef.current.delete(listCacheRef.current.keys().next().value!)
+      setData(result)
+      setDisplayedOffset(offset)
+      setLoading(false)
+    }).catch(err => { if (live) { setError(message(err)); setLoading(false) } })
     return () => { live = false }
-  }, [request, targetScope, targetSessionId, query, status, type, offset, refresh])
+  }, [request, query, status, type, offset, pageSize, refresh, graphPick?.sourceId])
+  useEffect(() => {
+    if (!data || loading || graphPick || displayedOffset !== offset) return
+    const end = data.offset + data.records.length
+    if (data.records.length < data.limit || end >= data.total || end - (offset + pageSize) >= pageSize) return
+    const filterKey = JSON.stringify([query, status, type, '', ''])
+    const key = `${filterKey}|${refresh}|${end}`
+    if (listCacheRef.current.has(key) || prefetchingRef.current.has(key)) return
+    const pending = request('groups.all', { query, status, type, offset: end, limit: LIST_BATCH_SIZE })
+      .then(value => ({ ...(value as ListResult), offset: end, limit: LIST_BATCH_SIZE }))
+    prefetchingRef.current.set(key, pending)
+    void pending.then(result => {
+      listCacheRef.current.set(key, result)
+      if (listCacheRef.current.size > 4) listCacheRef.current.delete(listCacheRef.current.keys().next().value!)
+    }).catch(() => {}).finally(() => { prefetchingRef.current.delete(key) })
+  }, [data, loading, graphPick, displayedOffset, offset, pageSize, query, status, type, refresh, request])
   useEffect(() => { setArchives(null); setAudit(null); setMergeRows(null); setMergePick([]); setAutoMerge(null); setQuality(null); setDeleting(null) }, [scope, sessionId])
   useEffect(() => {
     let live = true
@@ -652,40 +729,24 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     })
   }
   const edit = (row: Row): void => { rememberFocus(); setRelated(null); void act(async () => {
-    const record = await request('memory.read', { ...target, name: row.name }) as Row
-    setDraft({ row: record, scope: targetScope, sessionId: targetSessionId, expectedRevision: record.revision, body: record.body ?? '' })
+    const source = rowTarget(row)
+    const record = await request('memory.read', { ...source, name: row.name }) as Row
+    setDraft({ row: { ...record, ...source }, scope: source.scope, sourceId: source.sourceId, expectedRevision: record.revision, body: record.body ?? '' })
     try {
-      const view = await request('relatedness.forRecord', { ...target, name: row.name, limit: 5 }, 'POST') as RelatedView
-      setRelated({ forName: row.name, view })
+      const view = await request('relatedness.forRecord', { ...source, name: row.name, limit: 5 }, 'POST') as RelatedView
+      setRelated({ forName: rowKey(row), view })
     } catch {
       // 相关性只是辅助信息，算不出来不影响编辑。
     }
   }, false) }
   const save = (): void => { if (!draft) return; const current = draft; saveFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; void act(async () => {
-    await request('memory.write', { scope: current.scope, ...(current.sessionId ? { sessionId: current.sessionId } : {}), name: current.row.name, title: current.row.title ?? '', description: current.row.description, type: current.row.type, body: current.body, expectedRevision: current.expectedRevision }, 'POST')
+    await request('memory.write', { scope: current.scope, ...(current.sourceId ? { sourceId: current.sourceId } : {}), name: current.row.name, title: current.row.title ?? '', description: current.row.description, type: current.row.type, body: current.body, expectedRevision: current.expectedRevision }, 'POST')
     setDraft(null)
   }) }
   const changeDraft = (patch: Partial<Row>): void => setDraft(previous => previous ? { ...previous, row: { ...previous.row, ...patch } } : null)
-  // v0.12.0：档位开关；旧 mock 或旧宿主没有 features 时按全功能渲染。
-  const edition: Edition = data?.edition ?? 'full'
-  const features = data?.features ?? FULL_FEATURES
-  // v0.12.1：拖动滑条即切换档位，服务器写入插件 settings.json 并立即生效。
-  async function changeEdition(next: Edition): Promise<void> {
-    if (next === edition || busy) return
-    setBusy(true)
-    setError('')
-    try {
-      await request('edition.set', { edition: next }, 'POST')
-      editionRef.current?.removeAttribute('open')
-      setEditionOpen(false)
-      reload()
-    } catch (err) {
-      setError(message(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-  // v0.12.3：打开“总结”时向服务端要最近有未固化内容的会话（最多 3 个）。
+  // Older hosts may omit features; the current service always exposes all features.
+  const features = data?.features ?? MEMORY_FEATURES
+  // 总结指定对话是写入来源选择，不影响跨会话记忆库的浏览。
   async function loadSummarySessions(): Promise<void> {
     setSummaryNote('')
     try {
@@ -703,7 +764,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     try {
       const result = await request('consolidation.run', { sessionId: id }, 'POST') as { ok: boolean; reason?: string }
       const note = result.ok ? '已写入，可在列表里查看。' : (SUMMARY_REASONS[result.reason ?? ''] ?? '没有可写入的内容。')
-      await loadSummarySessions() // 会清空提示，所以结束后再写
+      await loadSummarySessions()
       setSummaryNote(note)
       reload()
     } catch (err) {
@@ -720,7 +781,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     <label className="dam-wh-editor-field">类型 <select className="dam-wh-input" aria-label="记忆类型" disabled={busy} value={draft.row.type} onChange={e => changeDraft({ type: e.target.value })}>{MEMORY_TYPE_OPTIONS.map(t => <option key={t} value={t}>{typeLabels[t] ?? t}</option>)}</select></label>
     <label className="dam-wh-editor-field">摘要 <textarea className="dam-wh-textarea dam-wh-editor-summary" aria-label="记忆摘要" disabled={busy} rows={1} value={draft.row.description} maxLength={500} onChange={e => changeDraft({ description: e.target.value })} onFocus={e => e.currentTarget.classList.add('dam-wh-editor--grow')} onBlur={e => e.currentTarget.classList.remove('dam-wh-editor--grow')} /></label>
     <label className="dam-wh-editor-field">正文 <textarea className="dam-wh-textarea dam-wh-editor-body" aria-label="记忆正文" disabled={busy} rows={1} value={draft.body} maxLength={8000} onChange={e => setDraft({ ...draft, body: e.target.value })} onFocus={e => e.currentTarget.classList.add('dam-wh-editor--grow')} onBlur={e => e.currentTarget.classList.remove('dam-wh-editor--grow')} /></label>
-    {related && related.forName === draft.row.name && <details open aria-label="相关记忆"><summary>相关记忆（只读）</summary>
+    {related && related.forName === rowKey(draft.row) && <details open aria-label="相关记忆"><summary>相关记忆（只读）</summary>
     <p className="dam-wh-note">按共享词、显式引用、同项目与时间邻近打分；只作参考，不会自动合并或改写。</p>
     {related.view.items.length === 0
     ? <p role="status">没有达到阈值（{related.view.thresholds.weak} 分）的相关记录。</p>
@@ -731,7 +792,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     </section>
   ) : null
 
-  return <div className="dam-wh-root"
+  return <div ref={rootRef} className={`dam-wh-root${graphOpen && data && features.graph ? ' dam-wh-root--graph' : ''}`}
     onDragOver={event => { if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); if (!dragging) setDragging(true) } }}
     onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false) }}
     onDrop={event => {
@@ -775,11 +836,6 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         </div>
       </details>
     </div></header>
-    <div className="dam-wh-toolbar">
-      <label>范围 <select aria-label="记忆范围" className="dam-wh-select" disabled={!!graphPick} value={targetScope} onChange={event => { setScope(event.target.value as Scope); setOffset(0); setError('') }}><option value="user">用户记忆</option><option value="project">项目记忆</option></select></label>
-      <label>会话 <select aria-label="项目会话" className="dam-wh-select" disabled={!!graphPick} value={targetSessionId} onChange={event => { setSessionId(event.target.value); setOffset(0); setError('') }}><option value="">请选择会话</option>{sessions.map(s => <option key={s.id} value={s.id}>{s.cwd}</option>)}</select></label>
-    </div>
-    {targetScope === 'project' && !targetSessionId && <p role="status">请选择项目会话，服务器会核对它的范围。不会自动使用最近活动的项目。</p>}
     {transferPlan && <section className="dam-wh-transfer" aria-label="导入预览">
       <h2>导入预览</h2>
       <p className="dam-wh-note">文件 {formatBytes(transferPlan.bytes)} · {transferPlan.records} 条记录 · 校验和 {transferPlan.plan.checksum.slice(0, 8)} · 新增 {transferPlan.plan.creates.length} · 更新 {transferPlan.plan.updates.length} · 相同 {transferPlan.plan.skipped.length} · 冲突 {transferPlan.plan.conflicts.length}</p>
@@ -801,69 +857,13 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       <button className="dam-wh-btn" disabled={busy || !!draft} onClick={() => closeGraphRecord(true)}>返回关系图</button>
       <button className="dam-wh-btn" disabled={busy || !!draft} onClick={() => closeGraphRecord(false)}>返回完整记忆</button>
     </div>}
-    {graphOpen && data && features.graph ? <MemoryGraphView request={request} target={target} onPick={node => { setGraphOpen(false); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, ...(node.scope === 'project' && targetSessionId ? { sessionId: targetSessionId } : {}) }); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} onClose={() => { setGraphOpen(false); setQuery(''); setStatus(''); setType(''); setOffset(0) }} />
-      : arcOpen ? <MemoryArcView request={request} target={target} onPick={entry => {
-        setArcOpen(false)
-        setScope(entry.scope === 'project' ? 'project' : 'user')
-        const match = entry.scope === 'project' ? sessions.find(session => entry.originPath !== undefined && session.cwd === entry.originPath) : undefined
-        if (match) setSessionId(match.id)
-        setStatus('')
-        setType('')
-        setQuery(entry.name)
-        setOffset(0)
-      }} onClose={() => setArcOpen(false)} />
-      : data && <>
-      {data.audit.degraded && <p role="alert">审计已降级，记录可能不完整。请检查存储与锁状态。</p>}
-      {data.issues.length > 0 && <p role="alert">有 {data.issues.length} 项文件或存储异常，未将异常内容当作有效记忆。</p>}
-      <div className="dam-wh-toolbar">
-        {features.graph && <button className="dam-wh-btn" disabled={busy || !!graphPick} onClick={() => { setGraphPick(null); setGraphOpen(true); setArcOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>关系图</button>}
+    {graphOpen && data && features.graph ? <>
+      <div className="dam-wh-toolbar dam-wh-toolbar--primary">
+        <button className="dam-wh-btn" disabled={busy} onClick={() => { setGraphOpen(false); setQuery(''); setStatus(''); setType(''); setOffset(0) }}>查看完整记忆</button>
         <button className="dam-wh-btn" disabled={busy || !!graphPick || (draft !== null && draft.expectedRevision !== null) || (data.storage.readOnly && !(draft !== null && draft.expectedRevision === null))} onClick={() => {
           if (draft && draft.expectedRevision === null) { setDraft(null); setRelated(null); return }
-          rememberFocus(); setDraft({ row: { name: '', description: '', type: 'reference', status: 'candidate', revision: '' }, scope: targetScope, sessionId: targetSessionId, body: '', expectedRevision: null })
+          rememberFocus(); setGraphOpen(false); setArcOpen(false); setDraft({ row: { name: '', description: '', type: 'reference', status: 'candidate', revision: '', scope: 'user', sourceId: 'user' }, scope: 'user', sourceId: 'user', body: '', expectedRevision: null })
         }}>{draft && draft.expectedRevision === null ? '新增：取消' : '新建'}</button>
-        {features.merge && <button className="dam-wh-btn" disabled={busy} onClick={() => {
-          if (mergeRows) { setMergeRows(null); setMergePick([]); setAutoMerge(null); setMergeNote(''); return }
-          void act(async () => {
-          setMergeNote('')
-          const [duplicateView, mergeView, autoView] = await Promise.all([
-            request('memory.duplicates', { ...target, threshold: 0.8 }, 'POST') as Promise<DuplicateView>,
-            request('memory.mergeSuggest', { ...target, minShared: 2 }, 'POST') as Promise<MergeView>,
-            request('merge.autoScan', { ...target }, 'POST') as Promise<AutoMergeView>,
-          ])
-          setAutoMerge({ auto: autoView?.auto ?? [], ask: autoView?.ask ?? [], entries: autoView?.entries ?? [] })
-          const rows: MergeRow[] = [
-            ...mergeView.clusters.map((cluster, i) => ({ key: `cluster:${i}`, title: `主题簇：${cluster.sharedTokens.join('、')}`, members: cluster.members.map(member => ({ name: member.name, revision: member.revision, status: member.status, type: member.type })), similarity: cluster.score, name: cluster.suggestedName, type: cluster.suggestedType })),
-            ...duplicateView.groups.map((group, i) => ({ key: `dup:${i}`, title: `近重复：${group.members[0]?.name ?? ''}`, members: group.members.map(member => ({ name: member.name, revision: member.revision, status: member.status, type: member.type })), similarity: group.similarity, name: sanitizeTargetName(`${group.members[0]?.name ?? 'memory'}-merged`), type: group.members[0]?.type === 'task' ? 'reference' : (group.members[0]?.type ?? 'reference') })),
-          ]
-          setMergeRows(rows)
-          setMergePick(rows.filter(row => row.similarity >= 0.8).map(row => row.key))
-        }, false) }}>{mergeRows ? '重复与合并：收起' : '重复与合并'}</button>}
-        {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
-        <details className="dam-wh-filter" ref={filterRef} onToggle={event => setFilterOpen((event.target as HTMLDetailsElement).open)}><summary className="dam-wh-btn">筛选{type ? ' · 已启用' : ''}</summary>
-          <div className="dam-wh-filter-menu">
-            <label><span className="dam-wh-visually-hidden">类型</span><select aria-label="筛选类型" value={type} onChange={event => { setType(event.target.value); setOffset(0) }}><option value="">全部类型</option>{MEMORY_TYPE_OPTIONS.map(t => <option key={t} value={t}>{typeLabels[t] ?? t}</option>)}</select></label>
-            {type && <button className="dam-wh-btn" disabled={busy} onClick={() => { setType(''); setOffset(0) }}>清除筛选</button>}
-          </div>
-        </details>
-        <details className="dam-wh-filter" ref={editionRef} onToggle={event => setEditionOpen((event.target as HTMLDetailsElement).open)}>
-          <summary className="dam-wh-btn">档位</summary>
-          <div className="dam-wh-filter-menu dam-wh-edition-menu">
-            <p>功能档：{editionProfile(edition).label}</p>
-            <input
-              className="dam-wh-range"
-              type="range"
-              min={1}
-              max={3}
-              step={1}
-              aria-label="功能档位"
-              disabled={busy}
-              value={EDITION_ORDER.indexOf(edition) + 1}
-              onChange={event => { void changeEdition(EDITION_ORDER[Number(event.target.value) - 1] ?? 'full') }}
-            />
-            <div className="dam-wh-range-labels"><span>低</span><span>中</span><span>高</span></div>
-            <p className="dam-wh-note">切换立即对面板与 API 生效；自动总结/自动备份的下一次运行按新档执行。记忆数据不变。</p>
-          </div>
-        </details>
         {features.autoSummarize && <details className="dam-wh-filter" ref={summaryRef} onToggle={event => {
           const open = (event.target as HTMLDetailsElement).open
           setSummaryOpen(open)
@@ -884,8 +884,72 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
             {summaryNote && <p className="dam-wh-note" role="status">{summaryNote}</p>}
           </div>
         </details>}
+        {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
       </div>
-      {mergeRows && <section aria-label="重复与合并" className="dam-wh-merge">
+      <MemoryGraphView request={request} onPick={node => { setGraphOpen(false); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, sourceId: node.sourceId }); setMergeRows(null); setMergePick([]); setMergeNote(''); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} />
+      </> : arcOpen ? <MemoryArcView request={request} target={target} onPick={entry => {
+        setArcOpen(false)
+        setGraphPick({ scope: entry.scope === 'project' ? 'project' : 'user', name: entry.name, sourceId: entry.sourceId })
+        setStatus('')
+        setType('')
+        setQuery(entry.name)
+        setOffset(0)
+      }} onClose={() => setArcOpen(false)} />
+      : data && <>
+      {data.audit.degraded && <p role="alert">审计已降级，记录可能不完整。请检查存储与锁状态。</p>}
+      {data.issues.length > 0 && <p role="alert">有 {data.issues.length} 项文件或存储异常，未将异常内容当作有效记忆。</p>}
+      {!graphPick && <div className="dam-wh-toolbar dam-wh-toolbar--primary">
+        <button className="dam-wh-btn" disabled={busy || !!draft} onClick={() => { setGraphPick(null); setGraphOpen(true); setArcOpen(false); setQuery(''); setStatus(''); setType(''); setOffset(0) }}>返回关系图</button>
+        <button className="dam-wh-btn" disabled={busy || !!graphPick || (draft !== null && draft.expectedRevision !== null) || (data.storage.readOnly && !(draft !== null && draft.expectedRevision === null))} onClick={() => {
+          if (draft && draft.expectedRevision === null) { setDraft(null); setRelated(null); return }
+          rememberFocus(); setGraphOpen(false); setArcOpen(false); setDraft({ row: { name: '', description: '', type: 'reference', status: 'candidate', revision: '', scope: 'user', sourceId: 'user' }, scope: 'user', sourceId: 'user', body: '', expectedRevision: null })
+        }}>{draft && draft.expectedRevision === null ? '新增：取消' : '新建'}</button>
+        {features.autoSummarize && <details className="dam-wh-filter" ref={summaryRef} onToggle={event => {
+          const open = (event.target as HTMLDetailsElement).open
+          setSummaryOpen(open)
+          if (open) void loadSummarySessions()
+        }}>
+          <summary className="dam-wh-btn">总结{summaryRunning ? ' · 进行中' : ''}</summary>
+          <div className="dam-wh-filter-menu dam-wh-summary-menu" role="group" aria-label="选择要总结的会话">
+            <div className="dam-wh-summary-head">
+              <p className="dam-wh-note">选一个最近活跃的会话，立即把尚未摘要的对话整理成记忆。</p>
+              <button className="dam-wh-icon-btn" aria-label="刷新总结会话" title="刷新" disabled={summaryRunning !== null} onClick={() => { void loadSummarySessions() }}><RefreshIcon /></button>
+            </div>
+            {summarySessions === null && <p role="status">正在读取会话…</p>}
+            {summarySessions?.length === 0 && <p role="status">没有可总结的活跃会话。只有在宿主内存里、且包含对话内容的会话才会列出。{summaryDiag && `（内存中 ${summaryDiag.captures} 个会话、${summaryDiag.routes} 个有模型路由、${summaryDiag.agents} 个活跃代理）`}</p>}
+            {summarySessions?.map(row => <button key={row.id} className="dam-wh-btn dam-wh-summary-row" title={row.cwd} disabled={busy || summaryRunning !== null} onClick={() => { void runSummary(row.id) }}>
+              <span className="dam-wh-summary-cwd">{sessionLabel(row)}</span>
+              <span className="dam-wh-summary-meta">{summaryRunning === row.id ? '总结中…' : `${relativeActivity(row.lastActivityAt)} · ${row.lines} 行未固化`}</span>
+            </button>)}
+            {summaryNote && <p className="dam-wh-note" role="status">{summaryNote}</p>}
+          </div>
+        </details>}
+        {features.merge && <button className="dam-wh-btn" disabled={busy} onClick={() => {
+          if (mergeRows) { setMergeRows(null); setMergePick([]); setAutoMerge(null); setMergeNote(''); return }
+          void act(async () => {
+          setMergeNote('')
+          const [duplicateView, mergeView, autoView] = await Promise.all([
+            request('memory.duplicates', { ...target, threshold: 0.8 }, 'POST') as Promise<DuplicateView>,
+            request('memory.mergeSuggest', { ...target, minShared: 2 }, 'POST') as Promise<MergeView>,
+            request('merge.autoScan', { ...target }, 'POST') as Promise<AutoMergeView>,
+          ])
+          setAutoMerge({ auto: autoView?.auto ?? [], ask: autoView?.ask ?? [], entries: autoView?.entries ?? [] })
+          const rows: MergeRow[] = [
+            ...mergeView.clusters.map((cluster, i) => ({ key: `cluster:${i}`, title: `主题簇：${cluster.sharedTokens.join('、')}`, members: cluster.members.map(member => ({ name: member.name, revision: member.revision, status: member.status, type: member.type })), similarity: cluster.score, name: cluster.suggestedName, type: cluster.suggestedType })),
+            ...duplicateView.groups.map((group, i) => ({ key: `dup:${i}`, title: `近重复：${group.members[0]?.name ?? ''}`, members: group.members.map(member => ({ name: member.name, revision: member.revision, status: member.status, type: member.type })), similarity: group.similarity, name: sanitizeTargetName(`${group.members[0]?.name ?? 'memory'}-merged`), type: group.members[0]?.type === 'task' ? 'reference' : (group.members[0]?.type ?? 'reference') })),
+          ]
+          setMergeRows(rows)
+          setMergePick(rows.filter(row => row.similarity >= 0.8).map(row => row.key))
+        }, false) }}>{mergeRows ? '重复与合并：收起' : '重复与合并'}</button>}
+        <details className="dam-wh-filter" ref={filterRef} onToggle={event => setFilterOpen((event.target as HTMLDetailsElement).open)}><summary className="dam-wh-btn">筛选{type ? ' · 已启用' : ''}</summary>
+          <div className="dam-wh-filter-menu">
+            <label><span className="dam-wh-visually-hidden">类型</span><select aria-label="筛选类型" value={type} onChange={event => { setType(event.target.value); setOffset(0) }}><option value="">全部类型</option>{MEMORY_TYPE_OPTIONS.map(t => <option key={t} value={t}>{typeLabels[t] ?? t}</option>)}</select></label>
+            {type && <button className="dam-wh-btn" disabled={busy} onClick={() => { setType(''); setOffset(0) }}>清除筛选</button>}
+          </div>
+        </details>
+        {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
+      </div>}
+      {mergeRows && !graphPick && <section aria-label="重复与合并" className="dam-wh-merge">
         <h2>重复与合并（{mergeRows.length} 组）</h2>
         {mergeRows.length === 0 && <p>未发现可合并的组。</p>}
         {mergeRows.map(row => <article key={row.key}>
@@ -973,25 +1037,25 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         </article>)}
       </section>}
       {editor && draft && draft.expectedRevision === null && editor}
-      {!visibleRecords.length && <p role="status">{graphPick ? '此记忆当前未出现在所选范围的列表中。' : '此范围或筛选条件下没有记忆。'}</p>}
-      <div className="dam-wh-groups">{visibleRecords.map(row => <article className="dam-wh-group" key={row.name}>
+      {!visibleRecords.length && <p role="status">{graphPick ? '此记忆当前未出现在记忆库中。' : '记忆库或当前筛选条件下没有记忆。'}</p>}
+      <div className="dam-wh-groups">{visibleRecords.map((row, index) => <article className={`dam-wh-group${!graphPick && index >= pageSize ? ' dam-wh-group--leaving' : ''}`} key={rowKey(row)}>
         <div style={{ padding: 14 }}>
           <h2 style={{ margin: '0 0 6px', fontSize: 15 }}>{row.title || row.name}</h2><p className="dam-wh-desc">{row.description}</p>
           <p><span className="dam-wh-badge dam-wh-badge--cand">{statusLabels[row.status] ?? row.status}</span> {row.topic && <span className="dam-wh-badge">主题：{row.topic}</span>} {row.pinned && '置顶'} {row.supersededBy && `被 ${row.supersededBy} 取代`} {row.supersedes && `取代了 ${row.supersedes}`}</p>
-          {qualityIssues.get(row.name) && <ul className="dam-wh-note" aria-label={`${row.name} 的质量提示`}>{qualityIssues.get(row.name)!.map(item => <li key={item.code}>{item.severity === 'warn' ? '警告' : '提示'}：{item.message} {item.hint}</li>)}</ul>}
+          {row.scope !== 'project' && qualityIssues.get(row.name) && <ul className="dam-wh-note" aria-label={`${row.name} 的质量提示`}>{qualityIssues.get(row.name)!.map(item => <li key={item.code}>{item.severity === 'warn' ? '警告' : '提示'}：{item.message} {item.hint}</li>)}</ul>}
           <div className="dam-wh-toolbar">
-            <button className="dam-wh-btn" disabled={busy || (!!draft && draft.row.name !== row.name)} onClick={() => { if (draft?.row.name === row.name) setDraft(null); else edit(row) }}>{draft?.row.name === row.name ? '查看 / 编辑：取消' : '查看 / 编辑'}</button>
-            <button className="dam-wh-btn" disabled={busy || data.storage.readOnly} onClick={() => { void act(async () => { await request('memory.patch', { ...target, name: row.name, expectedRevision: row.revision, pinned: !row.pinned }, 'POST') }) }}>{row.pinned ? '取消置顶' : '置顶'}</button>
-            {deleting?.name === row.name ? <>
+            <button className="dam-wh-btn" disabled={busy || (!!draft && rowKey(draft.row) !== rowKey(row))} onClick={() => { if (draft && rowKey(draft.row) === rowKey(row)) setDraft(null); else edit(row) }}>{draft && rowKey(draft.row) === rowKey(row) ? '查看 / 编辑：取消' : '查看 / 编辑'}</button>
+            <button className="dam-wh-btn" disabled={busy || data.storage.readOnly} onClick={() => { void act(async () => { await request('memory.patch', { ...rowTarget(row), name: row.name, expectedRevision: row.revision, pinned: !row.pinned }, 'POST') }) }}>{row.pinned ? '取消置顶' : '置顶'}</button>
+            {deleting && rowKey(deleting) === rowKey(row) ? <>
               <span className="dam-wh-note">确认归档？内容可恢复。</span>
-              <button className="dam-wh-btn" disabled={busy} onClick={() => { const pending = deleting; void act(async () => { await request('memory.delete', { ...target, name: pending.name, expectedRevision: pending.revision }, 'POST'); setDeleting(null) }) }}>确认归档</button>
+              <button className="dam-wh-btn" disabled={busy} onClick={() => { const pending = deleting; void act(async () => { await request('memory.delete', { ...rowTarget(pending), name: pending.name, expectedRevision: pending.revision }, 'POST'); setDeleting(null) }) }}>确认归档</button>
               <button className="dam-wh-btn" disabled={busy} onClick={() => setDeleting(null)}>取消</button>
             </> : <button className="dam-wh-btn" disabled={busy || data.storage.readOnly} onClick={() => setDeleting(row)}>移至归档</button>}
           </div>
-          {editor && draft && draft.expectedRevision !== null && draft.row.name === row.name && editor}
+          {editor && draft && draft.expectedRevision !== null && rowKey(draft.row) === rowKey(row) && editor}
         </div></article>)}</div>
-      {editor && draft && draft.expectedRevision !== null && !data.records.some(record => record.name === draft!.row.name) && <>{editor}</>}
-      {!graphPick && <div className="dam-wh-toolbar"><button disabled={busy || offset === 0} onClick={() => setOffset(n => Math.max(0, n - PAGE_SIZE))}>上一页</button><span>{data.total} 条 · 第 {Math.floor(offset / PAGE_SIZE) + 1} 页 · 每页 {PAGE_SIZE} 条</span><button disabled={busy || offset + PAGE_SIZE >= data.total} onClick={() => setOffset(n => n + PAGE_SIZE)}>下一页</button></div>}
+      {editor && draft && draft.expectedRevision !== null && !data.records.some(record => rowKey(record) === rowKey(draft!.row)) && <>{editor}</>}
+      {!graphPick && <div className="dam-wh-toolbar"><button disabled={busy || loading || offset === 0} onClick={() => setOffset(n => Math.max(0, n - pageSize))}>上一页</button><span>第 {Math.floor(offset / pageSize) + 1} 页 / 共 {Math.max(1, Math.ceil(data.total / pageSize))} 页</span><button disabled={busy || loading || offset + pageSize >= data.total} onClick={() => setOffset(n => n + pageSize)}>下一页</button>{loading && <span className="dam-wh-note" role="status">正在载入下一组…</span>}</div>}
     </>}
     {panel && <aside ref={drawerRef} className="dam-wh-drawer" role="dialog" aria-label={panelLabels[panel]} style={{ right: drawerRight }}>
       <div className="dam-wh-drawer-head"><h2>{panelLabels[panel]}</h2><button className="dam-wh-icon-btn" aria-label="关闭面板" title="关闭" onClick={() => setPanel(null)}>×</button></div>
@@ -1002,7 +1066,6 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
           <p>当前范围最近快照：{data.storage.lastBackup ?? '尚无'}。索引预算：{data.maxBytes} UTF-8 字节。</p>
           <p>审计保留：{data.audit.retentionDays} 天 / {data.audit.maxBytes} 字节；待写：{data.audit.pending}；本进程丢失：{data.audit.dropped}。</p>
           <p>宿主调度：{data.schedule?.available ? '已连接（任务提醒走原生“自动化任务”）' : '不可用：memory_remind 会明确报错'}。</p>
-          <p>功能档：{editionProfile(edition).label}（三档共用同一份存储，只影响注入预算与可选功能）。</p>
           <p>自动总结：{data.consolidation?.enabled ? `已开启，${idleCadenceLabel(data.consolidation.idleMinutes)}${data.consolidation.runs > 0 ? `；最近一次 ${data.consolidation.lastAt ? new Date(data.consolidation.lastAt).toLocaleString() : '—'}：写入 ${data.consolidation.lastCreated + data.consolidation.lastUpdated} 条候选，跳过 ${data.consolidation.lastSkipped} 条（累计写入 ${data.consolidation.totals?.written ?? 0}）` : ''}。` : '未开启（config `autoSummarize`）。'}</p>
           {backupInfo && <p>自动备份：{backupInfo.enabled ? `每 ${backupInfo.intervalHours} 小时，保留 ${backupInfo.keep} 份` : '未开启'}{backupInfo.last ? `；最近 ${new Date(backupInfo.last.createdAt).toLocaleString()}（${backupInfo.last.files} 个文件）` : '；尚无备份'}</p>}
           <div className="dam-wh-toolbar"><button className="dam-wh-btn" disabled={busy || !features.autoBackup} onClick={() => { void act(async () => { const result = await request('backup.now', {}, 'POST') as { files: number }; setBackupNote(`已备份 ${result.files} 个文件`) }) }}>立即备份</button>{backupNote && <span className="dam-wh-note">{backupNote}</span>}</div>

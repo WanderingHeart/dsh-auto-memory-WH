@@ -1,8 +1,8 @@
-# WH 用户指南（1.0.3 稳定版）
+# WH 用户指南（1.0.4 稳定版）
 
 本指南面向已经安装 DeepSeek Harness（DSH）、想试用 WH 持久化记忆插件的用户。
 
-> **当前状态**：本指南对应 1.0.0 稳定版；各版本的测试范围与结果见发布报告。
+> **当前状态**：本指南对应 1.0.4 稳定版；各版本的测试范围与结果见发布报告。
 > 第一次试用请使用**空目录或合成数据**，不要直接指向你已有的真实记忆。
 > 详细门槛见 [发行前清单](../progress/2026-11-06_018_发行前门槛清单.md)。
 
@@ -10,7 +10,7 @@
 
 ## 1. 它是什么
 
-WH 是 DSH 的持久化记忆插件（插件 ID `auto-memory-wh`，界面显示“记忆 WH”）。它把记忆保存为 Markdown 文件，并在每次会话组装 System Prompt 时，把记忆的“名称 + 一句摘要”注入给模型。
+WH 是 DSH 的持久化记忆插件（插件 ID `auto-memory-wh`，侧边栏显示“记忆”）。它把记忆保存为 Markdown 文件，并在每次会话组装 System Prompt 时，把记忆的“名称 + 一句摘要”注入给模型。
 
 从 1.0.0-rc.10 起，**没有“用户审核”这一步**：写入即生效，记录直接参与注入。当前面板提供编辑、置顶和归档；不再提供静音、人工审核或手动标记被取代按钮。合并产生的“已取代”等标签由系统维护，不是使用前需要手动设置的状态。
 
@@ -33,7 +33,7 @@ WH 是 DSH 的持久化记忆插件（插件 ID `auto-memory-wh`，界面显示�
    C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd --version
    ```
 
-3. 准备好已核验的 `dsh-auto-memory-wh-1.0.3.tgz`，或通过宿主插件管理器安装 npm 精确版本 `dsh-auto-memory-wh@1.0.3`。
+3. 准备好已核验的 `dsh-auto-memory-wh-1.0.4.tgz`，或通过宿主插件管理器安装 npm 精确版本 `dsh-auto-memory-wh@1.0.4`。
 4. 关闭 DSH（安装/卸载插件时宿主不能正在运行）。
 5. **先备份**你准备使用的记忆目录（如果它已有内容）。
 
@@ -51,13 +51,13 @@ DSH 用 profile 管理配置。桌面应用通常使用 `desktop` profile，位�
 
 ```powershell
 $dsh = 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
-& $dsh plugin --profile desktop add 'C:\path\to\dsh-auto-memory-wh-1.0.3.tgz' --ignore-scripts
+& $dsh plugin --profile desktop add 'C:\path\to\dsh-auto-memory-wh-1.0.4.tgz' --ignore-scripts
 ```
 
 离线或需要固定 store 时：
 
 ```powershell
-& $dsh plugin --profile desktop add 'C:\path\to\dsh-auto-memory-wh-1.0.3.tgz' --ignore-scripts --prefer-offline --store-dir 'C:\path\to\pnpm-store'
+& $dsh plugin --profile desktop add 'C:\path\to\dsh-auto-memory-wh-1.0.4.tgz' --ignore-scripts --prefer-offline --store-dir 'C:\path\to\pnpm-store'
 ```
 
 安装完成后：
@@ -99,7 +99,6 @@ $dsh = 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
 | `auditMaxBytes` | 1048576 | 审计文件滚动阈值 |
 | `auditRetentionDays` | 7 | 审计保留天数 |
 | `staleAfterDays` | 0 | 过期筛选，0 表示关闭 |
-| `edition` | `full` | `minimal` / `standard` / `full`，面板里的选择优先 |
 
 注意：
 
@@ -120,7 +119,7 @@ $dsh = 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
 
 rc.18 起，四种类型都可用于两层记忆。总结模型在一次请求中输出项目级详情和最多 160 字符的 userSummary；有效概括自动保存为相同类型的用户级记录。相同 cwd 的项目会话可读取详情，其他项目参与注入的只有用户级概括。索引仍只带名称/标题与描述，正文需工具读取。
 
-自动总结需 standard/full 档、autoSummarize=true，并达到轮数/字符门槛；用户级概括还需 enableUserScope=true。面板手动会话总结使用相同流程。memory_write 也接受 userSummary，项目写入后自动处理，无需再写一次用户级。
+自动总结需 autoSummarize=true，并达到轮数/字符门槛；用户级概括还需 enableUserScope=true。面板手动会话总结使用相同流程。memory_write 也接受 userSummary，项目写入后自动处理，无需再写一次用户级。
 
 例如项目级记录“阿克曼小车项目已完成，使用专用虚拟机验证”的具体过程，用户级保存“用户之前完成过阿克曼小车项目”。尚在进行的项目不得被概括为已完成。四种类型都遵循这一规则；没有跨项目价值时可不生成概括。
 
@@ -200,14 +199,9 @@ rc.18 起，四种类型都可用于两层记忆。总结模型在一次请求�
 - 只跟踪运行时长，不读写记忆；宿主重启后缓冲清空，不影响历史。
 - 关闭方式：配置 `notifyDone: false`；调整阈值：`notifyDoneMinSeconds`（10–3600）。没装小鲸鱼时静默，不影响任何其他功能。
 
-### 5.7 功能档位
+### 5.7 完整功能
 
-- 配置 `edition` 选 `minimal` / `standard` / `full`（默认 `full`）。三档读同一份 `memory-wh`，随时切换不需要迁移，也不会隐藏或改写既有记录。
-- `minimal`：只保留索引注入与最小工具面（不注册 `memory_remind` / `memory_reminders`），关闭自动固化、备份、合并、关系图、人物弧光、导入导出与迁移检查。
-- `standard`：启用提醒、自动固化、备份、合并、导入导出与迁移；不含关系图和人物弧光。
-- `full`：当前完整能力。
-- 未启用的 API 会返回 `EDITION_DISABLED`，面板隐藏对应按钮；当前档位可在“设置 → 存储”里看到，也可以直接点工具栏的“档位”拖动低 / 中 / 高滑条切换。
-- 面板上的切换会写到 `<记忆根>/settings.json`，下次加载继续沿用；它不需要重启，API 门禁、`memory_remind` 与自动备份会立刻按新档判断。改 DSH profile 里的 `edition` 仍是默认值，文件里的选择优先。
+插件只提供完整功能；关系图、人物弧光、合并、提醒、导入导出等入口不再按档位隐藏。旧配置和旧 `settings.json` 中的 `edition` 值不再生效，既有记忆不改写。自动总结、自动备份仍各自受配置开关控制。
 
 ---
 

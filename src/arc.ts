@@ -34,6 +34,7 @@ export function arcOriginLabel(slug: string, cwd?: string): string {
 
 export interface ArcSource {
   name: string
+  sourceId?: string
   title?: string
   description: string
   type: string
@@ -55,6 +56,7 @@ export interface ArcEntry {
   /** React key / 定位用：scope:name（跨层同名也不会撞）。 */
   key: string
   name: string
+  sourceId?: string
   title: string
   description: string
   type: string
@@ -120,8 +122,9 @@ export function mergeTopics(registries: ReadonlyArray<readonly TopicEntry[]>): T
 
 function toEntry(record: ArcSource): ArcEntry {
   return {
-    key: `${record.scope}:${record.name}`,
+    key: `${record.sourceId ?? record.scope}:${record.name}`,
     name: record.name,
+    ...(record.sourceId === undefined ? {} : { sourceId: record.sourceId }),
     title: (record.title ?? '').trim() || record.name,
     description: record.description,
     type: record.type,
@@ -194,9 +197,10 @@ export function buildArcView(
   }
 }
 
-function toSource(record: MemoryRecord, origin: string, originPath: string | undefined): ArcSource {
+function toSource(record: MemoryRecord, origin: string, originPath: string | undefined, sourceId?: string): ArcSource {
   return {
     name: record.name,
+    ...(sourceId === undefined ? {} : { sourceId }),
     ...(record.title !== undefined ? { title: record.title } : {}),
     description: record.description,
     type: record.type,
@@ -225,6 +229,7 @@ async function scanScopeDir(
   origin: string,
   originPath: string | undefined,
   state: ScanState,
+  sourceId?: string,
 ): Promise<number> {
   let entries
   try {
@@ -255,7 +260,7 @@ async function scanScopeDir(
       state.skipped += 1
       continue
     }
-    state.records.push(toSource(record, origin, originPath))
+    state.records.push(toSource(record, origin, originPath, sourceId))
     count += 1
   }
   return count
@@ -283,7 +288,7 @@ export async function scanArc(rootDir: string): Promise<ArcScan> {
 
   const userDir = join(rootDir, USER_SCOPE_DIR)
   registries.push(await readTopicRegistry(userDir))
-  const userCount = await scanScopeDir(userDir, 'user', arcOriginLabel(USER_SCOPE_DIR), undefined, state)
+  const userCount = await scanScopeDir(userDir, 'user', arcOriginLabel(USER_SCOPE_DIR), undefined, state, 'user')
   if (userCount > 0) sources.push({ scope: 'user', slug: USER_SCOPE_DIR, label: arcOriginLabel(USER_SCOPE_DIR), count: userCount })
 
   let names: string[] = []
@@ -301,7 +306,7 @@ export async function scanArc(rootDir: string): Promise<ArcScan> {
     const cwd = await readProjectCwd(dir)
     const origin = arcOriginLabel(slug, cwd)
     registries.push(await readTopicRegistry(dir))
-    const count = await scanScopeDir(dir, 'project', origin, cwd, state)
+    const count = await scanScopeDir(dir, 'project', origin, cwd, state, slug)
     if (count > 0) sources.push({ scope: 'project', slug, label: origin, ...(cwd !== undefined ? { path: cwd } : {}), count })
   }
 

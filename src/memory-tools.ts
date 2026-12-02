@@ -39,11 +39,6 @@ export interface MemoryToolsOptions {
    */
   remind?: (input: ReminderRequest & { sessionId?: string; cwd?: string; newSession?: boolean }) => Promise<ReminderCreated>
   /**
-   * v0.12.0: 低功能档不注册 memory_remind（保持五工具最小面）。
-   * v0.12.1: 也可传函数，支持面板运行时切换档位后立即拒绝提醒。
-   */
-  enableRemind?: boolean | (() => boolean)
-  /**
    * v1.0.0-rc.5: 提醒落点的相关性路由(roadmap 1.3)。
    * 返回 ask 时不创建提醒,把问题交回调用方;不自动新开会话、不静默改 target。
    */
@@ -58,11 +53,6 @@ export interface MemoryToolsOptions {
    * 宿主 `schedule_list` 自有格式，插件不改它；这里提供等价的本地时间视图。
    */
   listReminders?: () => ReminderTaskView[] | Promise<ReminderTaskView[]>
-}
-const remindAllowed = (options: MemoryToolsOptions): boolean => {
-  if (options.enableRemind === undefined) return true
-  if (typeof options.enableRemind === 'boolean') return options.enableRemind
-  return options.enableRemind()
 }
 export function registerMemoryTools(ctx: Context, store: MemoryStore, enableUserScope: boolean, options: MemoryToolsOptions = {}): void {
   const target = (raw: string | undefined, cwd: string | undefined): { scope: MemoryScope; cwd: string } => {
@@ -93,8 +83,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, enableUser
     },
   }))
   // v0.9.0: 任务提醒是原生调度(宿主“自动化任务”),不写记忆库、不进索引/审核/同步。
-  // v0.12.0: 低功能档不注册该工具，保持“五工具最小面”。
-  if (remindAllowed(options)) ctx.tools.register(defineTool({
+  ctx.tools.register(defineTool({
     name: 'memory_remind', description: 'Create a one-off reminder in the host native scheduler (the "automations" page). Use this for tasks; do not store them as memories. Routes by default: keeps the current session, but when the text clearly names another known project it delivers into a new session with that project cwd; if the text is ambiguous it returns a question instead of creating anything.',
     parameters: {
       title: { type: 'string', required: true, description: 'What to remind the user about, in their language.' },
@@ -107,7 +96,6 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, enableUser
     output: { schema: { type: 'object', additionalProperties: false, properties: { id: { type: 'string' }, title: { type: 'string' }, timing: { type: 'object', additionalProperties: false, properties: { kind: { type: 'string' }, at: { type: 'string' }, after_seconds: { type: 'integer' } } }, needsConfirmation: { type: 'boolean' }, route: { type: 'string' }, question: { type: 'string' }, reason: { type: 'string' } } }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) + (value && (value as { needsConfirmation?: boolean }).needsConfirmation ? '\nNo reminder was created. Ask the user the question, then call memory_remind again with route="current" or route="new".' : '\nThe reminder lives in the native scheduler; it is not written into the memory store.') }] },
     async execute(args, exec) {
       inputKeys(args, ['title', 'inSeconds', 'dueAt', 'prompt', 'route', 'newSession'])
-      if (!remindAllowed(options)) throw new Error('REMINDER_UNAVAILABLE: reminders are disabled in the current edition')
       if (!options.remind) throw new Error('REMINDER_UNAVAILABLE: host schedule service is not available in this profile')
       if (args.inSeconds !== undefined && args.dueAt !== undefined) throw new Error('INVALID_INPUT: inSeconds and dueAt are mutually exclusive')
       if (args.route !== undefined && args.newSession === true && args.route !== 'new') throw new Error('INVALID_INPUT: route and newSession disagree')
@@ -148,7 +136,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, enableUser
   }))
   // v1.0.0-rc.8: 本地时区视图——宿主 `schedule_list` 的 `scheduledAtLocal` 由宿主格式化，
   // 这里给本插件创建的提醒一个稳定的 `localTime`（用户机器时区），只读、不改任务。
-  if (remindAllowed(options)) ctx.tools.register(defineTool({
+  ctx.tools.register(defineTool({
     name: 'memory_reminders', description: 'List the reminders created by the memory plugin, with times rendered in the user machine local time zone. Read-only; reminders themselves live in the host native scheduler.',
     parameters: {},
     output: { schema: { type: 'object', additionalProperties: false, properties: {
@@ -163,7 +151,6 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, enableUser
       } } },
     } }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) + '\nTimes are rendered in the local time zone of this machine; the scheduler itself is unchanged.' }] },
     async execute() {
-      if (!remindAllowed(options)) throw new Error('REMINDER_UNAVAILABLE: reminders are disabled in the current edition')
       if (!options.listReminders) throw new Error('REMINDER_UNAVAILABLE: host schedule service is not available in this profile')
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
       const items = await options.listReminders()

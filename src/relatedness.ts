@@ -9,6 +9,8 @@ export type RelatednessScope = 'user' | 'project'
 
 export interface RelatednessRecord {
   name: string
+  /** Unique origin for a combined view; the project scope alone is not unique. */
+  sourceId?: string
   title?: string
   description: string
   type: string
@@ -237,6 +239,7 @@ export function isRelatednessCandidate(record: RelatednessRecord): boolean {
 
 export interface RelatednessGraphNode {
   name: string
+  sourceId?: string
   title: string
   type: string
   scope: string
@@ -267,6 +270,7 @@ export function buildGraph(
   const neighbors = Math.max(1, options.neighbors ?? 6)
   const nodes = records.map(record => ({
     name: record.name,
+    ...(record.sourceId === undefined ? {} : { sourceId: record.sourceId }),
     title: (record.title ?? '').trim() || record.name,
     type: record.type,
     scope: record.scope,
@@ -276,26 +280,28 @@ export function buildGraph(
   // Prepare text, token sets and literal mention patterns once per record.
   // Keep the original candidate filter, stable tie order, and top-N selection.
   const prepared = records.map(prepareRelated)
+  const qualified = records.some(record => record.sourceId !== undefined)
+  const keyOf = (record: RelatednessRecord): string => `${record.sourceId ?? record.scope}:${record.name}`
   const candidates = prepared.filter(({ record, descriptionTokens, bodyTokens }) =>
     hasWords(record.title) || descriptionTokens.size > 0 || bodyTokens.size > 0)
   for (const left of prepared) {
     const target = left.record
-    const hits: Pick<RelatednessHit, 'name' | 'scope' | 'score'>[] = []
+    const hits: Array<Pick<RelatednessHit, 'name' | 'scope' | 'score'> & { key: string }> = []
     for (const right of candidates) {
       const { name, scope } = right.record
-      if (name === target.name && scope === target.scope) continue
+      if (keyOf(right.record) === keyOf(target)) continue
       const score = relatedScore(left, right)
-      if (score >= RELATEDNESS_WEAK) hits.push({ name, scope, score })
+      if (score >= RELATEDNESS_WEAK) hits.push({ name, scope, key: keyOf(right.record), score })
     }
     hits.sort(compareRelated)
     for (const hit of hits.slice(0, neighbors)) {
       if (hit.score < threshold) continue
-      const a = target.scope + ':' + target.name
-      const b = hit.scope + ':' + hit.name
+      const a = keyOf(target)
+      const b = hit.key
       const key = a < b ? a + '|' + b : b + '|' + a
       const existing = byKey.get(key)
       if (!existing || hit.score > existing.score) {
-        byKey.set(key, { from: target.scope + ':' + target.name, to: hit.scope + ':' + hit.name, score: hit.score })
+        byKey.set(key, { from: a, to: b, score: hit.score })
       }
     }
   }
@@ -304,12 +310,12 @@ export function buildGraph(
     degree.set(edge.from, (degree.get(edge.from) ?? 0) + 1)
     degree.set(edge.to, (degree.get(edge.to) ?? 0) + 1)
   }
-  const keyToName = new Map(records.map(record => [record.scope + ':' + record.name, record.name]))
+  const keyToName = new Map(records.map(record => [keyOf(record), record.name]))
   for (const node of nodes) {
-    node.degree = degree.get(node.scope + ':' + node.name) ?? 0
+    node.degree = degree.get(`${node.sourceId ?? node.scope}:${node.name}`) ?? 0
   }
   const edges = [...byKey.values()]
-    .map(edge => ({ from: keyToName.get(edge.from) ?? edge.from, to: keyToName.get(edge.to) ?? edge.to, score: edge.score }))
+    .map(edge => qualified ? edge : ({ from: keyToName.get(edge.from) ?? edge.from, to: keyToName.get(edge.to) ?? edge.to, score: edge.score }))
     .sort((left, right) => right.score - left.score)
   return { nodes, edges, thresholds: { weak: RELATEDNESS_WEAK, strong: RELATEDNESS_STRONG } }
 }

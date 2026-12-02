@@ -20,7 +20,7 @@ import { qualityReport, type QualityIndexUsage } from './quality.ts'
 import type { ConsolidationSnapshot } from './consolidation-stats.ts'
 import type { ConsolidationDiagnostics, ConsolidationRunOutcome, ConsolidationSessionInfo } from './consolidate.ts'
 import { listProjects } from './projects.ts'
-import { editionFeatures, isEdition, type Edition, type EditionFeatures } from './editions.ts'
+import { MEMORY_FEATURES } from './features.ts'
 import {
   DEFAULT_RELATEDNESS_LIMIT,
   RELATEDNESS_STRONG,
@@ -58,12 +58,6 @@ export interface ManagementConfig {
   consolidationSessions?: (limit: number) => ConsolidationSessionInfo[]
   consolidationRun?: (sessionId: string) => Promise<ConsolidationRunOutcome>
   consolidationDiagnostics?: () => ConsolidationDiagnostics
-  /** v0.12.0:功能档位;可传函数以支持面板运行时切换。 */
-  edition?: Edition | (() => Edition)
-  /** v0.12.0:当前档位的功能开关;可传函数以支持面板运行时切换。 */
-  features?: EditionFeatures | (() => EditionFeatures)
-  /** v0.12.1:面板切换档位;仅当插件支持运行时切换时提供。 */
-  setEdition?: (edition: Edition) => { edition: Edition; features: EditionFeatures }
   /** v1.0.0-rc.4:主题感知的自动合并(同主题≥60 自动、提供撤销);未注入时不显示入口。 */
   autoMerge?: {
     scan: (scope: MemoryScope, cwd?: string) => Promise<MergeScan>
@@ -82,27 +76,23 @@ class ApiError extends Error {
 const revision = (value: unknown): string => { if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) throw new ApiError('INVALID_INPUT', '需要先读取当前修订版本。'); return value }
 const string = (value: unknown, max: number, allowEmpty = false): string => { if (typeof value !== 'string' || value.length > max || (!allowEmpty && !value.trim())) throw new ApiError('INVALID_INPUT', '输入为空或超过长度限制。'); return value }
 function keys(body: Record<string, unknown>, allowed: string[]): void { if (Object.keys(body).some(key => !allowed.includes(key))) throw new ApiError('INVALID_INPUT', '包含不支持的字段。') }
-const common = ['scope', 'sessionId']
+const common = ['scope', 'sessionId', 'sourceId']
 export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string, config: ManagementConfig): void {
   const connection = ctx.get('connection')
   if (!connection) return
-  // v0.12.0:档位只影响可选功能与预算提示,不改存储格式与审核语义。
-  // v0.12.1:支持面板运行时切换——读侧用函数取值,避免缓存旧档位。
-  const currentEdition = (): Edition => (typeof config.edition === 'function' ? config.edition() : (config.edition ?? 'full'))
-  const currentFeatures = (): EditionFeatures => {
-    if (typeof config.features === 'function') return config.features()
-    if (config.features) return config.features
-    return editionFeatures(currentEdition())
-  }
-  const requireFeature = (enabled: boolean, label: string): void => {
-    if (!enabled) throw new ApiError('EDITION_DISABLED', `当前为「${currentEdition()}」档，未启用${label}。`, 403)
-  }
   const json = (value: unknown, status = 200): Response => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
   const scopeOf = (data: Record<string, unknown>): { scope: MemoryScope; cwd?: string } => {
     if (data.scope !== 'user' && data.scope !== 'project') throw new ApiError('INVALID_INPUT', '请选择用户或项目范围。')
     if (data.scope === 'user') {
+      if (data.sourceId !== undefined && data.sourceId !== 'user') throw new ApiError('INVALID_INPUT', '记忆来源与范围不一致。')
       if (config.enableUserScope === false) throw new ApiError('SCOPE_DENIED', '用户记忆已在配置中关闭。', 403)
       return { scope: 'user' }
+    }
+    if (data.sourceId !== undefined) {
+      const sourceId = string(data.sourceId, 200)
+      const source = listProjects(root).projects.find(project => project.directory === sourceId && project.cwd !== null)
+      if (!source?.cwd) throw new ApiError('SCOPE_DENIED', '项目记忆来源不存在或尚未确认。', 403)
+      return { scope: 'project', cwd: source.cwd }
     }
     const sessionId = string(data.sessionId, 256)
     const cwd = config.resolveProject?.(sessionId)
@@ -154,6 +144,32 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     if (typeof ctx.effect === 'function') ctx.effect(function* () { yield dispose }, 'WH management ' + name)
   }
   route('sessions.active', 'GET', [], async () => ({ sessions: (config.listProjects?.() ?? []).filter(item => config.resolveProject?.(item.id) === item.cwd) }))
+  const allSources = (): Array<{ scope: MemoryScope; sourceId: string; cwd?: string }> => [
+    ...(config.enableUserScope === false ? [] : [{ scope: 'user' as const, sourceId: 'user' }]),
+    ...listProjects(root).projects.flatMap(project => project.cwd === null ? [] : [{ scope: 'project' as const, sourceId: project.directory, cwd: project.cwd }]),
+  ]
+  route('groups.all', 'GET', ['offset', 'limit', 'status', 'type', 'query', 'sourceId'], async data => {
+    const offset = Number(data.offset ?? 0), limit = Number(data.limit ?? 25)
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new ApiError('INVALID_INPUT', '分页参数无效。')
+    const query = String(data.query ?? '').slice(0, 256).toLowerCase()
+    const sources = allSources()
+    const lists = await Promise.all(sources.map(async source => ({ source, records: await store.list(source.scope, source.cwd) })))
+    const all = lists.flatMap(({ source, records }) => records.map(record => ({ record, sourceId: source.sourceId })))
+      .filter(({ record, sourceId }) => (!data.sourceId || data.sourceId === sourceId)
+        && (data.status ? data.status === (record.status ?? 'legacy') : (record.status ?? 'legacy') !== 'superseded')
+        && (!data.type || data.type === record.type)
+        && (!query || `${record.name} ${record.title ?? ''} ${record.description}`.toLowerCase().includes(query)))
+      .sort((a, b) => (b.record.updatedMs ?? b.record.createdMs ?? 0) - (a.record.updatedMs ?? a.record.createdMs ?? 0)
+        || a.sourceId.localeCompare(b.sourceId) || a.record.name.localeCompare(b.record.name))
+    return {
+      records: all.slice(offset, offset + limit).map(({ record, sourceId }) => { const { body: _body, metadata: _meta, origin: _origin, ...view } = record; return { ...view, sourceId, status: record.status ?? 'legacy' } }),
+      total: all.length, offset, limit,
+      issues: lists.flatMap(({ source }) => store.scanSync(source.scope, source.cwd).issues.map(issue => `${source.sourceId}:${issue}`)),
+      storage: await storage('user'), audit: { ...getAuditStatus(root), maxBytes: config.auditMaxBytes ?? 1048576, retentionDays: config.auditRetentionDays ?? 7 }, maxBytes: config.maxBytes,
+      schedule: config.scheduleStatus?.() ?? { available: false, mapped: 0 },
+      consolidation: config.consolidation?.(), features: MEMORY_FEATURES,
+    }
+  })
   route('groups.list', 'GET', [...common, 'offset', 'limit', 'status', 'type', 'query'], async data => {
     const { scope, cwd } = scopeOf(data)
     const offset = Number(data.offset ?? 0), limit = Number(data.limit ?? 25)
@@ -164,27 +180,19 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
       issues: store.scanSync(scope, cwd).issues, storage: await storage(scope, cwd), audit: { ...getAuditStatus(root), maxBytes: config.auditMaxBytes ?? 1048576, retentionDays: config.auditRetentionDays ?? 7 }, maxBytes: config.maxBytes,
       schedule: config.scheduleStatus?.() ?? { available: false, mapped: 0 },
       consolidation: config.consolidation?.(),
-      edition: currentEdition(), features: currentFeatures() }
+      features: MEMORY_FEATURES }
   })
   route('schedule.status', 'GET', [], async () => ({ ...(config.scheduleStatus?.() ?? { available: false, mapped: 0 }) }))
-  route('edition.set', 'POST', ['edition'], async data => {
-    if (!isEdition(data.edition)) throw new ApiError('INVALID_INPUT', '档位必须是 minimal、standard 或 full。')
-    if (!config.setEdition) throw new ApiError('EDITION_DISABLED', '当前插件不支持运行时切换档位。', 400)
-    const next = config.setEdition(data.edition)
-    return { ok: true, edition: next.edition, features: next.features, restartRequired: false }
-  })
   // 面板“总结”浮层:最近有未固化内容的会话(最多 3 个,服务端排序)
   route('consolidation.sessions', 'GET', ['limit'], async data => {
-    requireFeature(currentFeatures().autoSummarize, '自动总结')
     const raw = Number(data.limit ?? 3)
     const limit = Number.isSafeInteger(raw) && raw > 0 && raw <= 10 ? raw : 3
     return { sessions: config.consolidationSessions?.(limit) ?? [], diagnostics: config.consolidationDiagnostics?.() }
   })
   route('consolidation.run', 'POST', ['sessionId'], async data => {
-    requireFeature(currentFeatures().autoSummarize, '自动总结')
     const sessionId = String(data.sessionId ?? '')
     if (sessionId.length === 0 || sessionId.length > 200) throw new ApiError('INVALID_INPUT', '会话无效。')
-    if (!config.consolidationRun) throw new ApiError('EDITION_DISABLED', '当前插件不支持手动总结。', 400)
+    if (!config.consolidationRun) throw new ApiError('FEATURE_UNAVAILABLE', '当前宿主没有提供手动总结。', 400)
     const outcome = await config.consolidationRun(sessionId)
     if (!outcome.ok && outcome.reason === 'unknown-session') throw new ApiError('NOT_FOUND', '该会话已结束或没有可总结的内容。', 404)
     return { ok: outcome.ok, reason: outcome.ok ? undefined : outcome.reason }
@@ -208,7 +216,6 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     return { ok: true, record: result }
   })
   route('memory.duplicates', 'POST', [...common, 'threshold'], async data => {
-    requireFeature(currentFeatures().merge, '近重复与合并')
     const { scope, cwd } = scopeOf(data)
     const threshold = data.threshold === undefined ? 0.8 : Number(data.threshold)
     if (!Number.isFinite(threshold) || threshold < 0.5 || threshold > 1) throw new ApiError('INVALID_INPUT', '相似度阈值需在 0.5 到 1 之间。')
@@ -223,7 +230,6 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     return { scanned: records.length, threshold, groups }
   })
   route('memory.mergeSuggest', 'POST', [...common, 'minShared'], async data => {
-    requireFeature(currentFeatures().merge, '近重复与合并')
     const { scope, cwd } = scopeOf(data)
     const minShared = data.minShared === undefined ? 2 : Number(data.minShared)
     if (!Number.isInteger(minShared) || minShared < 1 || minShared > 6) throw new ApiError('INVALID_INPUT', '共享关键词数需在 1 到 6 之间。')
@@ -231,7 +237,6 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     return { scanned: records.length, minShared, clusters: suggestMergeClusters(records, { minShared }) }
   })
   route('memory.merge', 'POST', [...common, 'name', 'type', 'members', 'confirm'], async data => {
-    requireFeature(currentFeatures().merge, '近重复与合并')
     const { scope, cwd } = scopeOf(data)
     if (data.confirm !== true) throw new ApiError('INVALID_INPUT', '需要明确确认合并。')
     const name = normalizeName(string(data.name, 64))
@@ -277,7 +282,6 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     return { ok: true, target, merged, skipped }
   })
   route('merge.history', 'POST', [...common], async data => {
-    requireFeature(currentFeatures().merge, '近重复与合并')
     const { scope, cwd } = scopeOf(data)
     const records = await store.list(scope, cwd)
     const byName = new Map(records.map(record => [record.name, record]))
@@ -305,16 +309,14 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     return { entries }
   })
   route('merge.autoScan', 'POST', [...common], async data => {
-    requireFeature(currentFeatures().merge, '近重复与合并')
     const { scope, cwd } = scopeOf(data)
     if (!config.autoMerge) return { auto: [], ask: [], entries: [] }
     const scan = await config.autoMerge.scan(scope, cwd)
     return { ...scan, entries: await config.autoMerge.list() }
   })
   route('merge.autoApply', 'POST', [...common, 'key'], async data => {
-    requireFeature(currentFeatures().merge, '近重复与合并')
     const { scope, cwd } = scopeOf(data)
-    if (!config.autoMerge) throw new ApiError('EDITION_DISABLED', '自动合并未启用。', 403)
+    if (!config.autoMerge) throw new ApiError('FEATURE_UNAVAILABLE', '自动合并未启用。', 403)
     const scan = await config.autoMerge.scan(scope, cwd)
     const plans = data.key === undefined ? scan.auto : [...scan.auto, ...scan.ask].filter(plan => plan.key === String(data.key))
     if (data.key !== undefined && plans.length === 0) throw new ApiError('NOT_FOUND', '该合并计划已过期，请重新扫描。', 404)
@@ -323,8 +325,7 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     return { ok: true, applied }
   })
   route('merge.undo', 'POST', ['id'], async data => {
-    requireFeature(currentFeatures().merge, '近重复与合并')
-    if (!config.autoMerge) throw new ApiError('EDITION_DISABLED', '自动合并未启用。', 403)
+    if (!config.autoMerge) throw new ApiError('FEATURE_UNAVAILABLE', '自动合并未启用。', 403)
     const id = string(data.id, 64)
     const undone = await config.autoMerge.undo(id)
     if (undone === null) throw new ApiError('NOT_FOUND', '没有找到这条自动合并记录。', 404)
@@ -412,7 +413,6 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     }
   })
   route('relatedness.graph', 'POST', [...common, 'threshold', 'limit'], async data => {
-    requireFeature(currentFeatures().graph, '关系图')
     const { scope, cwd } = scopeOf(data)
     const threshold = Math.max(0, Math.min(100, Number(data.threshold ?? RELATEDNESS_WEAK) || RELATEDNESS_WEAK))
     const toRelated = (record: MemoryRecord, recordScope: MemoryScope, sameProject: boolean): RelatednessRecord => ({
@@ -427,21 +427,34 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     })
     const records: RelatednessRecord[] = []
     if (config.enableUserScope !== false) {
-      for (const record of await store.list('user')) records.push(toRelated(record, 'user', false))
+      for (const record of await store.list('user')) {
+        if (record.status !== 'superseded' && record.disabled !== true) records.push(toRelated(record, 'user', false))
+      }
     }
     if (scope === 'project' && cwd) {
-      for (const record of await store.list('project', cwd)) records.push(toRelated(record, 'project', true))
+      for (const record of await store.list('project', cwd)) {
+        if (record.status !== 'superseded' && record.disabled !== true) records.push(toRelated(record, 'project', true))
+      }
     }
+    return buildGraph(records, { threshold })
+  })
+  route('relatedness.graphAll', 'POST', ['threshold'], async data => {
+    const threshold = Math.max(0, Math.min(100, Number(data.threshold ?? RELATEDNESS_WEAK) || RELATEDNESS_WEAK))
+    const sources = allSources()
+    const lists = await Promise.all(sources.map(async source => ({ source, records: await store.list(source.scope, source.cwd) })))
+    const records: RelatednessRecord[] = lists.flatMap(({ source, records: items }) => items
+      .filter(record => record.status !== 'superseded' && record.disabled !== true)
+      .map(record => ({ name: record.name, title: record.title, description: record.description, body: record.body,
+        type: record.type, scope: source.scope, sourceId: source.sourceId, updatedMs: record.updatedMs })))
     return buildGraph(records, { threshold })
   })
   /**
    * v1.0.0-rc.3:人物弧光(roadmap 1.7 P3)——按主题成章、章内按时间串成一条叙事线。
    *
    * 只读:跨用户层与全部项目 scope 合成,不写记忆、不合并、不改信任,也不调用模型。
-   * 门控复用 graph 档位(与关系图同在 full 档),不额外增加功能键。
+   * 与关系图共用只读展示能力，不增加额外功能开关。
    */
   route('arc.view', 'POST', [...common], async () => {
-    requireFeature(currentFeatures().graph, '人物弧光')
     const scan = await scanArc(root)
     return buildArcView(scan.records, scan.topics, {
       sources: scan.sources,
@@ -463,7 +476,6 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     }
   })
   route('migration.status', 'GET', [], async () => {
-    requireFeature(currentFeatures().migration, '迁移检查')
     const count = async (dir: string): Promise<number> => {
       try {
         let total = 0
@@ -531,25 +543,21 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     return applyChangeset(store, set, { cwd, approvedChecksum: data.approvedChecksum, onConflict: data.onConflict === 'remote' ? 'remote' : data.onConflict === 'fork' ? 'fork' : 'manual' })
   })
   route('export.package', 'POST', common, async data => {
-    requireFeature(currentFeatures().importExport, '导入导出')
     const { scope, cwd } = scopeOf(data)
     return buildExportPackage(await store.list(scope, cwd), { scope })
   })
   route('import.plan', 'POST', [...common, 'package'], async data => {
-    requireFeature(currentFeatures().importExport, '导入导出')
     const pkg = verifyExportPackage(data.package)
     const cwd = typeof data.sessionId === 'string' ? config.resolveProject?.(data.sessionId) : undefined
     return planImport(pkg, await store.list(pkg.scope, cwd))
   })
   route('import.apply', 'POST', [...common, 'package', 'approvedChecksum', 'onConflict'], async data => {
-    requireFeature(currentFeatures().importExport, '导入导出')
     const pkg = verifyExportPackage(data.package)
     if (typeof data.approvedChecksum !== 'string') throw new ApiError('INVALID_INPUT', '需要一个明确的导入校验和。', 400)
     const cwd = typeof data.sessionId === 'string' ? config.resolveProject?.(data.sessionId) : undefined
     return applyImport(store, pkg, { cwd, approvedChecksum: data.approvedChecksum, onConflict: data.onConflict === 'fork' ? 'fork' : data.onConflict === 'skip' ? 'skip' : 'reject' })
   })
   route('export.markdown', 'GET', common, async data => {
-    requireFeature(currentFeatures().importExport, '导入导出')
     const { scope, cwd } = scopeOf(data), records = await store.list(scope, cwd)
     const files = []
     let bytes = 0

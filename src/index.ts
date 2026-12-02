@@ -31,8 +31,7 @@ import { CompletionTracker } from './completions.ts'
 import { decideReminderRoute } from './reminder-routing.ts'
 import { listProjects } from './projects.ts'
 import { readTopicRegistry } from './topics.ts'
-import { editionFeatures, isEdition, type Edition, type EditionFeatures } from './editions.ts'
-import { readEditionOverride, saveEditionOverride } from './settings.ts'
+import { MEMORY_FEATURES } from './features.ts'
 
 export const name = PACKAGE_NAME
 export const inject = ['tools', 'systemPrompt']
@@ -81,8 +80,6 @@ export interface Config {
   notifyDone: boolean
   /** v0.11.0:只有运行时长不少于该秒数的轮次才提示。 */
   notifyDoneMinSeconds: number
-  /** v0.12.0:功能档位;三档共用同一份存储,只影响注入预算与可选功能。 */
-  edition: Edition
 }
 
 export type ConfigInput = Omit<Config, 'maxBytes'> & { maxBytes?: number }
@@ -111,7 +108,6 @@ export const Config = z.object({
   notifyWhale: z.union([z.const('auto'), z.const('off')]).default('auto'),
   notifyDone: z.boolean().default(true),
   notifyDoneMinSeconds: z.number().default(60),
-  edition: z.union([z.const('minimal'), z.const('standard'), z.const('full')]).default('full'),
 })
 
 export function normalizeConfig(input: ConfigInput): Config {
@@ -142,10 +138,10 @@ export function normalizeConfig(input: ConfigInput): Config {
   if (!Number.isSafeInteger(notifyDoneMinSeconds) || notifyDoneMinSeconds < 10 || notifyDoneMinSeconds > 3600) {
     throw new Error('notifyDoneMinSeconds must be an integer between 10 and 3600')
   }
-  if (input.edition !== undefined && !isEdition(input.edition)) {
-    throw new Error('edition must be "minimal", "standard" or "full"')
-  }
-  return { ...input, maxBytes, notifyDoneMinSeconds }
+  // Strip a persisted legacy edition field even if the host schema forwards unknown keys.
+  const clean = { ...input } as ConfigInput & { edition?: unknown }
+  delete clean.edition
+  return { ...clean, maxBytes, notifyDoneMinSeconds }
 }
 
 export function apply(ctx: Context, input: ConfigInput): void {
@@ -159,16 +155,8 @@ export function apply(ctx: Context, input: ConfigInput): void {
   }
   const config = normalizeConfig(input)
   const rootDir = config.memoryDir ?? join(resolveDshHome(), DEFAULT_DATA_DIRECTORY)
-  // v0.12.1:面板切换过的档位写在插件自己的 settings.json,优先于配置;仅影响功能与预算。
-  let edition: Edition = readEditionOverride(rootDir) ?? config.edition
-  let features = editionFeatures(edition)
-  const setEdition = (next: Edition): { edition: Edition; features: EditionFeatures } => {
-    if (!isEdition(next)) throw new Error('edition must be "minimal", "standard" or "full"')
-    edition = next
-    features = editionFeatures(next)
-    saveEditionOverride(rootDir, next)
-    return { edition, features }
-  }
+  // Former edition selections in old configs/settings are ignored: all services stay available.
+  const features = MEMORY_FEATURES
   const conflicts = MEMORY_TOOL_NAMES.filter(tool => ctx.tools.get(tool) !== undefined)
   if (conflicts.length > 0) {
     throw new Error('Another memory plugin already owns these tools: ' + conflicts.join(', ') + '. Disable it in this profile before loading WH.')
@@ -277,7 +265,7 @@ export function apply(ctx: Context, input: ConfigInput): void {
     }
     return decideReminderRoute({ ...input, knownProjects, currentTopics })
   }
-  registerMemoryTools(ctx, store, config.enableUserScope, { remind, routeReminder, listReminders: listMemoryReminders, enableRemind: () => features.reminders })
+  registerMemoryTools(ctx, store, config.enableUserScope, { remind, routeReminder, listReminders: listMemoryReminders })
 
   // P2-2:Web 面板 API(宿主半路由)。connection 服务由 web-app 组合提供,
   // 加载顺序晚于本插件——用 inject 回调等待服务就绪再注册(非 web 组合永不回调)。
@@ -308,9 +296,6 @@ export function apply(ctx: Context, input: ConfigInput): void {
       },
       notifyDone: config.notifyDone,
       notifyDoneMinSeconds: config.notifyDoneMinSeconds,
-      edition: () => edition,
-      features: () => features,
-      setEdition,
       indexUsage: async cwd => {
         const detail = await renderMemoryIndexDetailAsync(store, config, cwd)
         return { bytes: detail.textBytes, budget: config.maxBytes, excluded: detail.excluded }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import { buildGraph, RELATEDNESS_WEAK, type RelatednessRecord } from '../src/relatedness.ts'
-import { hashString, projectPoint, relaxGraph, rotatePoint, seedGraph } from '../src/client/graph.ts'
+import { fitGraphZoom, hashString, projectPoint, relaxGraph, rotatePoint, seedGraph } from '../src/client/graph.ts'
 
 const node = (name: string, type = 'reference', degree = 0, scope = 'user') => ({ name, scope, degree, type })
 
@@ -50,6 +50,21 @@ describe('graph relaxation', () => {
 })
 
 describe('graph projection', () => {
+  it('fits every node in wide and narrow canvases through a full turn', () => {
+    const nodes = relaxGraph(seedGraph(Array.from({ length: 35 }, (_, index) => node(`memory-${index}`, ['user', 'project', 'reference'][index % 3]))), [])
+    for (const [width, height] of [[1400, 840], [620, 420], [350, 700]]) {
+      const zoom = fitGraphZoom(nodes, { width, height })
+      for (let step = 0; step < 48; step += 1) {
+        for (const node of nodes) {
+          const point = projectPoint(rotatePoint(node, -0.22, step * Math.PI * 2 / 48), { width, height, zoom })
+          expect(point.x).toBeGreaterThanOrEqual(27.9)
+          expect(point.x).toBeLessThanOrEqual(width - 27.9)
+          expect(point.y).toBeGreaterThanOrEqual(27.9)
+          expect(point.y).toBeLessThanOrEqual(height - 27.9)
+        }
+      }
+    }
+  })
   it('rotates without changing length', () => {
     const rotated = rotatePoint({ x: 0.3, y: -0.2, z: 0.5 }, 0.7, 1.1)
     expect(Math.hypot(rotated.x, rotated.y, rotated.z)).toBeCloseTo(Math.hypot(0.3, -0.2, 0.5), 6)

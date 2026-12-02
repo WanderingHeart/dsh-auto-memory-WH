@@ -4,7 +4,7 @@
 
 Persistent memory for DeepSeek Harness (DSH), derived from AskTheWay/dsh-auto-memory v1.3.0. The npm package is `dsh-auto-memory-wh`; upstream MIT attribution is preserved in [LICENSE](LICENSE), [UPSTREAM.md](UPSTREAM.md), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Current stable version: **1.0.3**.
+Current stable version: **1.0.4**.
 
 ## What it does
 
@@ -20,12 +20,12 @@ Memory type (`user`, `feedback`, `project`, or `reference`) is a content categor
 
 Declared compatibility is DSH `>=0.2.1-rc.5 <1.0.0`, Node `^22.19.0 || >=24.0.0`, and the exact host peer ranges in [package.json](package.json). This declaration is not evidence that every allowed combination or Desktop build has been tested.
 
-Version 1.0.3 explicitly accepts `0.2.2-rc.4` and `0.2.2-rc.5` host peers. Run `npm run check:dsh -- 0.2.2-rc.4` or `npm run check:dsh -- 0.2.2-rc.5` to verify the source.
+Version 1.0.4 explicitly accepts `0.2.2-rc.4` and `0.2.2-rc.5` host peers. Run `npm run check:dsh -- 0.2.2-rc.4` or `npm run check:dsh -- 0.2.2-rc.5` to verify the source.
 
 Prefer the DSH Desktop plugin manager. For an isolated CLI profile on the known Windows Desktop layout:
 
 ```powershell
-& 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd' plugin --profile wh-trial add 'dsh-auto-memory-wh@1.0.3' --ignore-scripts
+& 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd' plugin --profile wh-trial add 'dsh-auto-memory-wh@1.0.4' --ignore-scripts
 ```
 
 Use the embedded CLI that belongs to your Desktop installation and the profile actually used by that installation. Fully exit and restart DSH after changing plugins. Only one plugin that owns `memory_write`, `memory_read`, `memory_list`, `memory_search`, or `memory_delete` may be enabled in a profile; WH fails startup instead of silently replacing an existing owner.
@@ -36,9 +36,9 @@ Source installs run the package `prepare` build and therefore need the declared 
 
 The default root is the host-resolved `$DSH_HOME/memory-wh`. An explicit `memoryDir` must be an ordinary absolute path. Pointing it at an existing unmarked directory is not migration approval: WH refuses writes to non-empty storage without its format marker.
 
-Important defaults are `edition: full`, `maxBytes: 4096`, `enableUserScope: true`, `autoSummarize: true`, `autoSummarizeIdleMinutes: 60`, `autoMerge: true`, and `autoBackup: false`. See [docs/configuration.md](docs/configuration.md) for the validated ranges and edition feature matrix.
+Important defaults are `maxBytes: 4096`, `enableUserScope: true`, `autoSummarize: true`, `autoSummarizeIdleMinutes: 60`, `autoMerge: true`, and `autoBackup: false`. See [docs/configuration.md](docs/configuration.md) for the validated ranges.
 
-Automatic summarization calls the host model and can consume tokens. Basic file storage, index rendering, search, and lexical merge scoring do not themselves call a model. `minimal` disables optional summarization, reminders, backup, merge, transfer, and graph features while retaining the core memory tools and index.
+Automatic summarization calls the host model and can consume tokens. Basic file storage, index rendering, search, and lexical merge scoring do not themselves call a model. All memory features are available; `autoSummarize` and `autoBackup` remain independent configuration switches.
 
 ## Data, privacy, and security
 
@@ -63,7 +63,7 @@ Removing the plugin does **not** remove its data. To uninstall, first export or 
 - **Plugin does not load:** check the DSH/Node/peer ranges, restart DSH, and ensure another memory plugin does not already own the five core memory tools.
 - **Storage busy or recovery required:** stop every writer. Do not delete lock or journal files blindly; follow the inventory, recovery, and hash-checked unlock flow in [docs/storage-recovery.md](docs/storage-recovery.md).
 - **Existing directory requires migration:** do not add the marker by hand. Plan and rehearse migration to a separate target.
-- **No summaries appear:** confirm `standard` or `full`, `autoSummarize: true`, a usable model route, and the configured turn/character gates. Failures preserve the conversation and are logged without writing a fabricated memory.
+- **No summaries appear:** confirm `autoSummarize: true`, a usable model route, and the configured turn/character gates. Failures preserve the conversation and are logged without writing a fabricated memory.
 - **No whale notification:** the optional `window.__dshWhaleNotify` integration is external and is not shipped or installed by this package. Core memory and native reminders do not depend on it.
 
 ## Evidence and known limits
