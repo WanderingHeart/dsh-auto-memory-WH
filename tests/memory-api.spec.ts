@@ -10,7 +10,7 @@ import { renderMemoryIndexDetail } from '../src/prompt.ts'
 import type { Config } from '../src/index.ts'
 let root: string, store: MemoryStore
 let routes: Map<string, (r: Request) => Promise<Response>>
-const cwd = 'D:\\synthetic-project', other = 'D:\\another-project'
+let cwd: string, other: string
 const sample = { scope: 'project', sessionId: 's1', name: 'alpha', description: 'synthetic description', body: 'synthetic body', type: 'project', expectedRevision: null }
 function mount(enableUserScope = true, authenticated = true) {
   routes = new Map()
@@ -24,7 +24,7 @@ async function call(route: string, data: Record<string, unknown>, method = 'POST
   const response = await routes.get(route)!(request)
   return { status: response.status, data: await response.json() as any }
 }
-beforeEach(async () => { root = await fs.mkdtemp(join(tmpdir(), 'wh-api-')); store = new MemoryStore(root); mount() })
+beforeEach(async () => { root = await fs.mkdtemp(join(tmpdir(), 'wh-api-')); cwd = join(root, 'synthetic-project'); other = join(root, 'another-project'); store = new MemoryStore(root); mount() })
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }) })
 describe('WH management boundary', () => {
   it('lists only host-confirmed active project sessions', async () => {
