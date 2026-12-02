@@ -252,7 +252,7 @@ function MemoryGraphView({ request, onPick }: { request: MemoryFace['request']; 
         const point = projected.get(graphNodeKey(node))
         if (!point) continue
         const active = hoverRef.current === graphNodeKey(node)
-        const radius = Math.max(6, Math.min(12, (6.5 + Math.min(4, node.degree * 0.55)) * (0.85 + point.scale * 0.2)))
+        const radius = 0.7 * Math.max(6, Math.min(12, (6.5 + Math.min(4, node.degree * 0.55)) * (0.85 + point.scale * 0.2)))
         ctx.beginPath()
         ctx.arc(point.x, point.y, radius, 0, Math.PI * 2)
         ctx.fillStyle = typeColors[node.type] ?? '#8a8f99'
