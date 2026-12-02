@@ -428,6 +428,7 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
       type: record.type,
       scope: recordScope,
       ...(record.body !== undefined ? { body: record.body } : {}),
+      ...(record.topic !== undefined ? { topic: record.topic } : {}),
       ...(record.updatedMs !== undefined ? { updatedMs: record.updatedMs } : {}),
       sameProject,
     })
