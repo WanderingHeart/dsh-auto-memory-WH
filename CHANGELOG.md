@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.1.0-rc.1] — 2026-12-02 (isolated preview)
+## [1.1.0-rc.2] — 2026-12-02 (isolated preview)
 
 - Open Character Arc with a cross-source overview of current memories, including project progress assembled from project topics across user and project sources.
 - Exclude disabled and superseded records from the current overview while keeping the historical timeline available for inspection.
