@@ -102,6 +102,17 @@ describe('WH management boundary', () => {
     expect(graph.data.nodes.filter((node: { name: string }) => node.name === 'shared')).toHaveLength(2)
     expect(new Set(graph.data.nodes.map((node: { sourceId: string }) => node.sourceId)).size).toBe(2)
   })
+  it('shows labelled weak graph links when all current links fall just below the normal threshold', async () => {
+    await store.write({ name: 'alpha', title: 'shared alpha', description: 'mars', body: 'red', type: 'reference' }, 'user')
+    await store.write({ name: 'beta', title: 'shared beta', description: 'venus', body: 'blue', type: 'reference' }, 'user')
+    const normal = await call('relatedness.graphAll', { threshold: 30 })
+    expect(normal.status).toBe(200)
+    expect(normal.data.nodes).toHaveLength(2)
+    expect(normal.data.edges).toHaveLength(1)
+    expect(normal.data.edges[0].score).toBeGreaterThanOrEqual(20)
+    expect(normal.data.edges[0].score).toBeLessThan(30)
+    expect(normal.data.thresholds.weak).toBe(20)
+  })
   it('orders the full memory list by latest update across sources', async () => {
     await store.write({ name: 'middle', description: 'middle memory', body: 'middle body', type: 'project', status: 'verified', createdMs: 100, updatedMs: 300 }, 'project', cwd)
     await store.write({ name: 'newest', description: 'newest memory', body: 'newest body', type: 'user', status: 'verified', createdMs: 200, updatedMs: 400 }, 'user')

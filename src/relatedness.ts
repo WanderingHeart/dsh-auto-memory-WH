@@ -291,7 +291,7 @@ export function buildGraph(
       const { name, scope } = right.record
       if (keyOf(right.record) === keyOf(target)) continue
       const score = relatedScore(left, right)
-      if (score >= RELATEDNESS_WEAK) hits.push({ name, scope, key: keyOf(right.record), score })
+      if (score >= threshold) hits.push({ name, scope, key: keyOf(right.record), score })
     }
     hits.sort(compareRelated)
     for (const hit of hits.slice(0, neighbors)) {

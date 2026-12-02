@@ -451,7 +451,10 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
       .filter(record => record.status !== 'superseded' && record.disabled !== true)
       .map(record => ({ name: record.name, title: record.title, description: record.description, body: record.body,
         type: record.type, scope: source.scope, sourceId: source.sourceId, updatedMs: record.updatedMs })))
-    return buildGraph(records, { threshold })
+    const graph = buildGraph(records, { threshold })
+    if (graph.edges.length > 0 || graph.nodes.length < 2 || threshold <= 20) return graph
+    const fallback = buildGraph(records, { threshold: 20 })
+    return fallback.edges.length > 0 ? { ...fallback, thresholds: { ...fallback.thresholds, weak: 20 } } : graph
   })
   /**
    * 人物弧光：跨来源当前概览；历史记录按主题和时间保留。
