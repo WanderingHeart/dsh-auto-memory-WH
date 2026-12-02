@@ -6,7 +6,7 @@
 - Let users generate a longer overview on demand, then restore it after restart while its source memories remain unchanged. Show the latest cited project-memory date so older project status has a clear time anchor.
 - Hide common forms of exact identifiers in model input and generated overview text; use temporary source aliases during generation and resolve source links locally.
 - Open source memories directly from the overview without a transient false missing-memory message.
-- When the current memory set has no links at the normal 30-point graph threshold, show clearly labelled 20-point weak links if available.
+- Base graph links on memory content, including matches between one record's title and another's description or body. Type and timing alone cannot create links. Show isolated nodes as visible small circles.
 
 ## [1.1.0-rc.8] — 2026-12-02 (isolated preview)
 

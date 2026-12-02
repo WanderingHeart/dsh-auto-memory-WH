@@ -727,7 +727,7 @@ describe('header, filters and side drawer (v0.8.2)', () => {
   it('opens the relationship graph when entering the memory panel and keeps the full list accessible', async () => {
     const request = await setup(undefined, [], zh, true)
     expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
-    expect(request).toHaveBeenCalledWith('relatedness.graphAll', { threshold: 30 }, 'POST')
+    expect(request).toHaveBeenCalledWith('relatedness.graphAll', { threshold: 20 }, 'POST')
     await click('查看完整记忆')
     expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
     expect(container.textContent).toContain('Alpha')
@@ -752,7 +752,7 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     expect(section!.textContent).not.toContain('2 条记忆')
     expect(section!.textContent).not.toContain('查看完整记忆')
     expect(section!.querySelector('canvas.dam-wh-graph-canvas')).not.toBeNull()
-    expect(request).toHaveBeenCalledWith('relatedness.graphAll', { threshold: 30 }, 'POST')
+    expect(request).toHaveBeenCalledWith('relatedness.graphAll', { threshold: 20 }, 'POST')
     await click('查看完整记忆')
     expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
   })

@@ -171,7 +171,7 @@ function MemoryGraphView({ request, onPick }: { request: MemoryFace['request']; 
     setError('')
     void (async () => {
       try {
-        const result = await request('relatedness.graphAll', { threshold: 30 }, 'POST') as GraphView
+        const result = await request('relatedness.graphAll', { threshold: 20 }, 'POST') as GraphView
         if (!alive) return
         setView(result)
         nodesRef.current = relaxGraph(seedGraph(result.nodes), result.edges)
@@ -252,11 +252,11 @@ function MemoryGraphView({ request, onPick }: { request: MemoryFace['request']; 
         const point = projected.get(graphNodeKey(node))
         if (!point) continue
         const active = hoverRef.current === graphNodeKey(node)
-        const radius = (3 + Math.min(6, node.degree * 0.9)) * (0.7 + point.scale * 0.35)
+        const radius = Math.max(6, Math.min(12, (6.5 + Math.min(4, node.degree * 0.55)) * (0.85 + point.scale * 0.2)))
         ctx.beginPath()
         ctx.arc(point.x, point.y, radius, 0, Math.PI * 2)
         ctx.fillStyle = typeColors[node.type] ?? '#8a8f99'
-        ctx.globalAlpha = 0.55 + Math.min(0.45, point.scale - 0.4)
+        ctx.globalAlpha = 0.85 + Math.min(0.15, Math.max(0, point.scale - 0.6))
         ctx.fill()
         ctx.globalAlpha = 1
         if (active) {

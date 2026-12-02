@@ -16,6 +16,8 @@ export interface RelatednessRecord {
   type: string
   scope: RelatednessScope
   body?: string
+  /** Model-assigned subject; only a nonempty shared subject can support graph links. */
+  topic?: string
   updatedMs?: number
   /** 路由层标记：与目标记录属于同一个项目目录。 */
   sameProject?: boolean
@@ -145,6 +147,37 @@ function prepareRelated(record: RelatednessRecord) {
 }
 
 type PreparedRelated = ReturnType<typeof prepareRelated>
+
+/**
+ * The graph needs content evidence. Type, scope and update time are useful to
+ * rank related records, but cannot by themselves assert a visible connection.
+ * Cross-field matches cover a title explained in another record's body.
+ */
+function graphScore(left: PreparedRelated, right: PreparedRelated): number {
+  const explicit = right.mention?.test(left.text) || left.mention?.test(right.text)
+  const title = Math.round(25 * overlap(left.titleTokens, right.titleTokens))
+  const description = Math.round(15 * overlap(left.descriptionTokens, right.descriptionTokens))
+  const body = Math.round(15 * overlap(left.bodyTokens, right.bodyTokens))
+  const titleDescription = Math.round(12 * Math.max(
+    overlap(left.titleTokens, right.descriptionTokens),
+    overlap(right.titleTokens, left.descriptionTokens),
+  ))
+  const titleBody = Math.round(20 * Math.max(
+    overlap(left.titleTokens, right.bodyTokens),
+    overlap(right.titleTokens, left.bodyTokens),
+  ))
+  const topic = left.record.topic?.trim()
+  const sharedTopic = !!topic && topic !== '未分类' && topic !== 'unclassified'
+    && topic === right.record.topic?.trim()
+  const evidence = title + description + body + titleDescription + titleBody + (sharedTopic ? 15 : 0)
+  // A single generic term must not join two otherwise unrelated memories.
+  const signals = [title, description, body, titleDescription, titleBody, sharedTopic ? 15 : 0]
+    .filter(points => points >= 2).length
+  if (!explicit && (evidence < 18 || signals < 2)) return 0
+  const context = (left.record.sameProject && right.record.sameProject ? 5 : 0)
+    + (left.record.type === right.record.type ? 3 : 0)
+  return Math.min(100, evidence + (explicit ? 40 : 0) + context)
+}
 
 function relatedScore(left: PreparedRelated, right: PreparedRelated, reasons?: string[]): number {
   const target = left.record, candidate = right.record
@@ -290,7 +323,7 @@ export function buildGraph(
     for (const right of candidates) {
       const { name, scope } = right.record
       if (keyOf(right.record) === keyOf(target)) continue
-      const score = relatedScore(left, right)
+      const score = graphScore(left, right)
       if (score >= threshold) hits.push({ name, scope, key: keyOf(right.record), score })
     }
     hits.sort(compareRelated)
@@ -317,5 +350,5 @@ export function buildGraph(
   const edges = [...byKey.values()]
     .map(edge => qualified ? edge : ({ from: keyToName.get(edge.from) ?? edge.from, to: keyToName.get(edge.to) ?? edge.to, score: edge.score }))
     .sort((left, right) => right.score - left.score)
-  return { nodes, edges, thresholds: { weak: RELATEDNESS_WEAK, strong: RELATEDNESS_STRONG } }
+  return { nodes, edges, thresholds: { weak: threshold, strong: RELATEDNESS_STRONG } }
 }

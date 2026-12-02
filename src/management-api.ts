@@ -401,6 +401,7 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
       type: record.type,
       scope: recordScope,
       ...(record.body !== undefined ? { body: record.body } : {}),
+      ...(record.topic !== undefined ? { topic: record.topic } : {}),
       ...(record.updatedMs !== undefined ? { updatedMs: record.updatedMs } : {}),
       sameProject,
     })
@@ -444,17 +445,14 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     return buildGraph(records, { threshold })
   })
   route('relatedness.graphAll', 'POST', ['threshold'], async data => {
-    const threshold = Math.max(0, Math.min(100, Number(data.threshold ?? RELATEDNESS_WEAK) || RELATEDNESS_WEAK))
+    const threshold = Math.max(0, Math.min(100, Number(data.threshold ?? 20) || 20))
     const sources = allSources()
     const lists = await Promise.all(sources.map(async source => ({ source, records: await store.list(source.scope, source.cwd) })))
     const records: RelatednessRecord[] = lists.flatMap(({ source, records: items }) => items
       .filter(record => record.status !== 'superseded' && record.disabled !== true)
       .map(record => ({ name: record.name, title: record.title, description: record.description, body: record.body,
-        type: record.type, scope: source.scope, sourceId: source.sourceId, updatedMs: record.updatedMs })))
-    const graph = buildGraph(records, { threshold })
-    if (graph.edges.length > 0 || graph.nodes.length < 2 || threshold <= 20) return graph
-    const fallback = buildGraph(records, { threshold: 20 })
-    return fallback.edges.length > 0 ? { ...fallback, thresholds: { ...fallback.thresholds, weak: 20 } } : graph
+        topic: record.topic, type: record.type, scope: source.scope, sourceId: source.sourceId, updatedMs: record.updatedMs })))
+    return buildGraph(records, { threshold })
   })
   /**
    * 人物弧光：跨来源当前概览；历史记录按主题和时间保留。
