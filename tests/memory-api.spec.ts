@@ -102,6 +102,17 @@ describe('WH management boundary', () => {
     expect(graph.data.nodes.filter((node: { name: string }) => node.name === 'shared')).toHaveLength(2)
     expect(new Set(graph.data.nodes.map((node: { sourceId: string }) => node.sourceId)).size).toBe(2)
   })
+  it('links cross-field content while metadata alone cannot create a graph edge', async () => {
+    await store.write({ name: 'alpha', title: 'memory deployment', description: 'release pipeline', body: 'deploy the memory plugin', type: 'reference' }, 'user')
+    await store.write({ name: 'beta', title: 'plugin release', description: 'memory deployment checklist', body: 'the release pipeline deploys the plugin', type: 'reference' }, 'user')
+    await store.write({ name: 'gamma', title: 'gardening notes', description: 'plant tomatoes', body: 'water basil seedlings', type: 'reference' }, 'user')
+    const graph = await call('relatedness.graphAll', {})
+    expect(graph.status).toBe(200)
+    expect(graph.data.nodes).toHaveLength(3)
+    expect(graph.data.edges).toHaveLength(1)
+    expect(graph.data.edges[0].score).toBeGreaterThanOrEqual(20)
+    expect(graph.data.thresholds.weak).toBe(20)
+  })
   it('orders the full memory list by latest update across sources', async () => {
     await store.write({ name: 'middle', description: 'middle memory', body: 'middle body', type: 'project', status: 'verified', createdMs: 100, updatedMs: 300 }, 'project', cwd)
     await store.write({ name: 'newest', description: 'newest memory', body: 'newest body', type: 'user', status: 'verified', createdMs: 200, updatedMs: 400 }, 'user')

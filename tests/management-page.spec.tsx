@@ -39,6 +39,13 @@ async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: 
     if (name === 'relatedness.forRecord') return { target: { name: 'alpha', scope: 'user' }, items: [{ name: 'beta', scope: 'user', score: 72, strength: 'strong', reasons: ['记录之间显式引用 +40', '标题/名称共享关键词 +17'] }], thresholds: { weak: 30, strong: 60 } }
     if (name === 'relatedness.graphAll') return { nodes: [{ name: 'alpha', title: 'Alpha', type: 'reference', scope: 'user', degree: 1 }, { name: 'beta', title: 'Beta', type: 'reference', scope: 'user', degree: 1 }], edges: [{ from: 'alpha', to: 'beta', score: 80 }], thresholds: { weak: 30, strong: 60 } }
     if (name === 'arc.view') return {
+      narrative: null, modelAvailable: true, modelName: 'synthetic-model',
+      overview: { activeTotal: 3, projects: [{ id: 'source:demo', title: 'demo', count: 1, summary: 'synthetic loose。', highlights: [] }], profile: [
+        { id: 'topic:考研', title: '考研', count: 2, summary: '决定考华科；基础阶段。', highlights: [
+          { key: 'user:kaoyan-start', name: 'kaoyan-start', title: '考研启动', description: '决定考华科', type: 'user', scope: 'user', origin: '个人', status: 'verified', at: 1793000000000 },
+          { key: 'user:kaoyan-plan', name: 'kaoyan-plan', title: '复习计划', description: '基础阶段', type: 'user', scope: 'user', origin: '个人', status: 'candidate', at: 1794000000000 },
+        ] },
+      ], other: [] },
       chapters: [
         { topic: '考研', title: '考研', note: '升学目标', records: [
           { key: 'user:kaoyan-start', name: 'kaoyan-start', title: '考研启动', description: '决定考华科', type: 'user', scope: 'user', origin: '个人', status: 'verified', at: 1793000000000, supersedes: 'kaoyan-old' },
@@ -50,6 +57,9 @@ async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: 
       ],
       total: 3, sources: [{ scope: 'user', slug: '_user', label: '个人', count: 2 }], skipped: 0, truncated: false, generatedMs: 1,
     }
+    if (name === 'arc.generate') return { narrative: { fingerprint: 'synthetic', generatedMs: 2, sections: [
+      { kind: 'about', title: '学习目标', text: '目前计划考华中科技大学。', sourceKeys: ['user:kaoyan-start'] },
+    ] } }
     if (name === 'backup.status') return { enabled: true, intervalHours: 24, keep: 5, last: { createdAt: '2026-11-06T00:00:00.000Z', files: 9 } }
     if (name === 'export.markdown') return { format: 'wh-markdown-export', version: 1, scope: 'user', files: [{name:'alpha.md',content:'synthetic',bytes:9,sha256:'synthetic-hash'}] }
     if (name === 'export.package') return { format: 'wh-memory-export', version: 1, scope: 'user', checksum: 'abc123def456', records: [] }
@@ -717,7 +727,7 @@ describe('header, filters and side drawer (v0.8.2)', () => {
   it('opens the relationship graph when entering the memory panel and keeps the full list accessible', async () => {
     const request = await setup(undefined, [], zh, true)
     expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
-    expect(request).toHaveBeenCalledWith('relatedness.graphAll', { threshold: 30 }, 'POST')
+    expect(request).toHaveBeenCalledWith('relatedness.graphAll', { threshold: 20 }, 'POST')
     await click('查看完整记忆')
     expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
     expect(container.textContent).toContain('Alpha')
@@ -742,7 +752,7 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     expect(section!.textContent).not.toContain('2 条记忆')
     expect(section!.textContent).not.toContain('查看完整记忆')
     expect(section!.querySelector('canvas.dam-wh-graph-canvas')).not.toBeNull()
-    expect(request).toHaveBeenCalledWith('relatedness.graphAll', { threshold: 30 }, 'POST')
+    expect(request).toHaveBeenCalledWith('relatedness.graphAll', { threshold: 20 }, 'POST')
     await click('查看完整记忆')
     expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
   })
@@ -951,13 +961,17 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     expect(selectedUserCall?.[1]).not.toHaveProperty('sessionId')
     expect(container.textContent).toContain('Alpha')
   })
-  it('renders the read-only life arc as topic chapters in time order', async () => {
+  it('shows a cross-session overview first and keeps the historical timeline available', async () => {
     const request = await setup()
     await click('人物弧光')
     const arc = container.querySelector('[aria-label="人物弧光"]')
     expect(arc).not.toBeNull()
-    expect(arc!.textContent).toContain('2 个篇章 · 3 条记忆')
-    expect(arc!.textContent).toContain('来源：个人 2')
+    expect(arc!.textContent).toContain('汇总已保存的记忆 · 3 条当前记忆')
+    expect(arc!.textContent).toContain('决定考华科；基础阶段。')
+    const timeline = arc!.querySelector('details.dam-wh-arc-timeline') as HTMLDetailsElement
+    expect(timeline.open).toBe(false)
+    await act(async () => { timeline.open = true })
+    expect(timeline.textContent).toContain('来源：个人 2')
     const chapters = Array.from(arc!.querySelectorAll('section.dam-wh-arc-chapter'))
     expect(chapters.map(chapter => chapter.querySelector('h3')!.textContent)).toEqual(['考研 2 条', '未归类 1 条'])
     const titles = Array.from(chapters[0].querySelectorAll('button.dam-wh-arc-title')).map(entry => entry.textContent)
@@ -973,6 +987,33 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     await click('人物弧光')
     await click('返回列表')
     expect(container.querySelector('[aria-label="人物弧光"]')).toBeNull()
+  })
+  it('shows a manually generated narrative with a link back to its source memory', async () => {
+    const request = await setup()
+    await click('人物弧光')
+    await click('生成概览')
+    const narrative = container.querySelector('[aria-label="长期概览"]')!
+    expect(narrative.textContent).toContain('目前计划考华中科技大学。')
+    expect((container.querySelector('details.dam-wh-arc-classified') as HTMLDetailsElement).open).toBe(false)
+    expect(request).toHaveBeenCalledWith('arc.generate', expect.objectContaining({ scope: 'user' }), 'POST')
+    await click('考研启动')
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ query: 'kaoyan-start' }))
+  })
+  it('does not report a source memory missing while its exact list is still loading', async () => {
+    const request = await setup()
+    const original = request.getMockImplementation()!
+    let release: ((value: unknown) => void) | undefined
+    request.mockImplementation(async (name: string, data: any, method?: string) => {
+      if (name === 'groups.all' && data.query === 'kaoyan-start') return await new Promise<unknown>(resolve => { release = resolve })
+      return original(name, data, method)
+    })
+    await click('人物弧光')
+    await click('考研启动')
+    expect(release).toBeDefined()
+    expect(container.textContent).toContain('正在读取')
+    expect(container.textContent).not.toContain('此记忆当前未出现在记忆库中')
+    await act(async () => release!({ ...listing, records: [{ ...record, name: 'kaoyan-start', title: '考研启动', scope: 'user', sourceId: 'user' }], offset: 0, limit: 10 }))
+    expect(container.textContent).toContain('考研启动')
   })
   it('removes tier selection and tier labels from the panel', async () => {
     await setup()

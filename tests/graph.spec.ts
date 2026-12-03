@@ -121,14 +121,31 @@ describe('buildGraph', () => {
     expect(graph.edges).toHaveLength(0)
   })
 
+  it('requires text evidence even when type, scope, project and time all match', () => {
+    const graph = buildGraph([
+      { ...record('apple', 'orchard harvest'), sameProject: true, updatedMs: 100 },
+      { ...record('engine', 'diesel maintenance'), sameProject: true, updatedMs: 100 },
+    ], { threshold: 20 })
+    expect(graph.edges).toHaveLength(0)
+  })
+
+  it('connects a subject named in one title and explained in another body', () => {
+    const graph = buildGraph([
+      { ...record('alpha', 'the memory plugin releases to DSH'), title: 'memory plugin release', description: 'publish the plugin' },
+      { ...record('beta', 'release the memory plugin to the marketplace'), title: 'marketplace publishing', description: 'memory plugin release steps' },
+    ], { threshold: 20 })
+    expect(graph.edges).toHaveLength(1)
+    expect(graph.edges[0]!.score).toBeGreaterThanOrEqual(20)
+  })
+
   it('handles 500 records within the interactive budget', () => {
     const records = Array.from({ length: 500 }, (_, index) => record(`memory-${index}`, `shared topic number ${index % 7} deploy pipeline`))
     const started = Date.now()
     const graph = buildGraph(records)
     expect(Date.now() - started).toBeLessThan(2000)
     expect(graph.nodes).toHaveLength(500)
-    // Captured before the optimization: includes ordering, tie breaks, degrees and scores.
+    // Captured after the content-evidence graph scoring change.
     expect(createHash('sha256').update(JSON.stringify(graph)).digest('hex'))
-      .toBe('68e6f26f0685b280e68707fef9c8ba3cfe81181d559065749560051ce34c79b5')
+      .toBe('8ae2e79b0213ba971fe93287286b69cc4c324eef136ea8e02769b428defc60b1')
   })
 })

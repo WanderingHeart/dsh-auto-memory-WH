@@ -58,10 +58,12 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
-/** v1.0.0-rc.3：人物弧光（只读，按主题成章、章内按时间）。 */
+/** 人物弧光：跨来源当前概览与可展开的历史时间线，均为只读。 */
 interface ArcEntryView { key: string; name: string; sourceId?: string; title: string; description: string; type: string; scope: string; origin: string; originPath?: string; status: string; at: number; updatedMs?: number; supersededBy?: string; supersedes?: string }
 interface ArcChapterView { topic: string; title: string; note?: string; records: ArcEntryView[] }
-interface ArcViewData { chapters: ArcChapterView[]; total: number; skipped: number; truncated: boolean; sources: Array<{ scope: string; slug: string; label: string; path?: string; count: number }>; generatedMs: number }
+interface ArcOverviewSectionView { id: string; title: string; count: number; summary: string; highlights: ArcEntryView[] }
+interface ArcNarrativeView { fingerprint: string; generatedMs: number; sections: Array<{ kind: 'about' | 'preferences' | 'projects' | 'other'; title: string; text: string; sourceKeys: string[]; asOf?: string }> }
+interface ArcViewData { chapters: ArcChapterView[]; overview: { activeTotal: number; profile: ArcOverviewSectionView[]; projects: ArcOverviewSectionView[]; other: ArcOverviewSectionView[] }; narrative: ArcNarrativeView | null; modelAvailable: boolean; modelName: string | null; total: number; skipped: number; truncated: boolean; sources: Array<{ scope: string; slug: string; label: string; path?: string; count: number }>; generatedMs: number }
 interface MergeMember { name: string; description: string; type: string; status: string; revision: string; updatedMs: number }
 interface MergeCluster { sharedTokens: string[]; suggestedName: string; suggestedType: string; score: number; members: MergeMember[] }
 interface MergeView { scanned: number; clusters: MergeCluster[] }
@@ -169,7 +171,7 @@ function MemoryGraphView({ request, onPick }: { request: MemoryFace['request']; 
     setError('')
     void (async () => {
       try {
-        const result = await request('relatedness.graphAll', { threshold: 30 }, 'POST') as GraphView
+        const result = await request('relatedness.graphAll', { threshold: 20 }, 'POST') as GraphView
         if (!alive) return
         setView(result)
         nodesRef.current = relaxGraph(seedGraph(result.nodes), result.edges)
@@ -250,11 +252,11 @@ function MemoryGraphView({ request, onPick }: { request: MemoryFace['request']; 
         const point = projected.get(graphNodeKey(node))
         if (!point) continue
         const active = hoverRef.current === graphNodeKey(node)
-        const radius = (3 + Math.min(6, node.degree * 0.9)) * (0.7 + point.scale * 0.35)
+        const radius = 0.7 * Math.max(6, Math.min(12, (6.5 + Math.min(4, node.degree * 0.55)) * (0.85 + point.scale * 0.2)))
         ctx.beginPath()
         ctx.arc(point.x, point.y, radius, 0, Math.PI * 2)
         ctx.fillStyle = typeColors[node.type] ?? '#8a8f99'
-        ctx.globalAlpha = 0.55 + Math.min(0.45, point.scale - 0.4)
+        ctx.globalAlpha = 0.85 + Math.min(0.15, Math.max(0, point.scale - 0.6))
         ctx.fill()
         ctx.globalAlpha = 1
         if (active) {
@@ -348,13 +350,15 @@ function MemoryGraphView({ request, onPick }: { request: MemoryFace['request']; 
 function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFace['request']; target: { scope: Scope; sessionId?: string }; onPick: (entry: ArcEntryView) => void; onClose: () => void }): ReactNode {
   const [view, setView] = useState<ArcViewData | null>(null)
   const [error, setError] = useState('')
+  const [narrative, setNarrative] = useState<ArcNarrativeView | null>(null)
+  const [generating, setGenerating] = useState(false)
   useEffect(() => {
     let alive = true
     setError('')
     void (async () => {
       try {
         const result = await request('arc.view', { ...target }, 'POST') as ArcViewData
-        if (alive) setView(result)
+        if (alive) { setView(result); setNarrative(result.narrative) }
       } catch (failure) {
         if (alive) setError(message(failure))
       }
@@ -362,18 +366,72 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
     return () => { alive = false }
   }, [request, target])
   const when = (at: number): string => at > 0 ? new Date(at).toLocaleDateString('zh-CN') : '时间未知'
+  const generateNarrative = async (): Promise<void> => {
+    setError('')
+    setGenerating(true)
+    try {
+      const result = await request('arc.generate', { ...target }, 'POST') as { narrative: ArcNarrativeView }
+      setNarrative(result.narrative)
+    } catch (failure) {
+      setError(message(failure))
+    } finally {
+      setGenerating(false)
+    }
+  }
+  const entryByKey = new Map(view?.chapters.flatMap(chapter => chapter.records.map(entry => [entry.key, entry] as const)) ?? [])
+  const renderSections = (sections: ArcOverviewSectionView[], kind: string): ReactNode => sections.map(section => <article key={`${kind}:${section.id}`} className="dam-wh-arc-chapter">
+    <h5>{section.title} <span className="dam-wh-badge">{section.count} 条</span></h5>
+    <p>{section.summary}</p>
+    <div className="dam-wh-toolbar">{section.highlights.map(entry => <button key={entry.key} className="dam-wh-btn" onClick={() => onPick(entry)}>{entry.title}</button>)}</div>
+  </article>)
   return <section aria-label="人物弧光" className="dam-wh-arc">
     <div className="dam-wh-toolbar">
       <strong>人物弧光</strong>
-      <span className="dam-wh-note">{view ? `${view.chapters.length} 个篇章 · ${view.total} 条记忆` : '正在整理…'}</span>
+      <span className="dam-wh-note">{view ? `汇总已保存的记忆 · ${view.overview.activeTotal} 条当前记忆` : '正在整理…'}</span>
       <button className="dam-wh-btn" onClick={onClose}>返回列表</button>
     </div>
     {error && <p role="alert">{error}</p>}
     {view?.truncated && <p role="alert">记录过多，只整理了前 {view.total} 条；弧光是只读视图，不影响存储。</p>}
     {view !== null && view.skipped > 0 && <p className="dam-wh-note">有 {view.skipped} 个文件无法解析或读取，已跳过，未当作有效记忆。</p>}
-    {view && view.sources.length > 0 && <p className="dam-wh-note">来源：{view.sources.map(source => `${source.label} ${source.count}`).join(' · ')}</p>}
     {view && view.chapters.length === 0 && <p role="status">记忆库里还没有记录。</p>}
-    {view?.chapters.map(chapter => <section key={chapter.topic} className="dam-wh-arc-chapter" aria-label={`篇章 ${chapter.title}`}>
+    {view && view.overview.activeTotal > 0 && <section aria-label="长期概览" className="dam-wh-arc-overview">
+      <div className="dam-wh-toolbar">
+        <h3>长期概览</h3>
+        <button className="dam-wh-btn" disabled={generating || !view.modelAvailable || view.truncated} title={!view.modelAvailable ? '请先在 DSH 会话中选择可用模型' : undefined} onClick={() => { void generateNarrative() }}>{generating ? '整理中…' : narrative ? '重新整理' : '生成概览'}</button>
+      </div>
+      <p className="dam-wh-note">手动生成时，会把当前记忆的标题、摘要和记录日期交给最近活跃会话所选模型{view.modelName ? `（${view.modelName}）` : ''}；可能产生模型费用。精确标识会被隐去。概览保存在本机，记忆变化后失效；可点开依据核对，不会写回记忆。</p>
+      {!view.modelAvailable && <p className="dam-wh-note">当前没有可用模型；选择模型后重新打开人物弧光即可生成。</p>}
+      {narrative?.sections.map((section, index) => <article key={`${section.kind}:${index}`} className="dam-wh-arc-chapter">
+        <h5>{section.title}</h5>
+        {section.asOf && <p className="dam-wh-note">所引项目记忆最晚更新于 {section.asOf}；此后的状态请核对原始记忆。</p>}
+        <p>{section.text}</p>
+        <div className="dam-wh-toolbar">{section.sourceKeys.map(key => {
+          const entry = entryByKey.get(key)
+          return entry ? <button key={key} className="dam-wh-btn" onClick={() => onPick(entry)}>{entry.title}</button> : null
+        })}</div>
+      </article>)}
+    </section>}
+    {view && view.overview.activeTotal > 0 && <details className="dam-wh-arc-classified" open={!narrative}>
+      <summary>{narrative ? '查看分类记忆' : '分类记忆'}</summary>
+      <section aria-label="记忆概览" className="dam-wh-arc-overview">
+      <p className="dam-wh-note">汇总各会话已保存的记忆；自动或手动总结产生的新记忆保存后也会出现在这里。要点可点开原始记录核对。</p>
+      {view.overview.profile.length > 0 && <>
+        <h4>关于你与偏好</h4>
+        {renderSections(view.overview.profile, 'profile')}
+      </>}
+      {view.overview.projects.length > 0 && <>
+        <h4>项目进展</h4>
+        {renderSections(view.overview.projects, 'project')}
+      </>}
+      {view.overview.other.length > 0 && <>
+        <h4>其他记忆</h4>
+        {renderSections(view.overview.other, 'other')}
+      </>}
+      </section>
+    </details>}
+    {view && <details className="dam-wh-arc-timeline"><summary>查看时间线与来源</summary>
+    {view.sources.length > 0 && <p className="dam-wh-note">来源：{view.sources.map(source => `${source.label} ${source.count}`).join(' · ')}</p>}
+    {view.chapters.map(chapter => <section key={chapter.topic} className="dam-wh-arc-chapter" aria-label={`篇章 ${chapter.title}`}>
       <h3>{chapter.title} <span className="dam-wh-badge">{chapter.records.length} 条</span></h3>
       {chapter.note && <p className="dam-wh-note">{chapter.note}</p>}
       <ol className="dam-wh-arc-list">{chapter.records.map(entry => <li key={entry.key}>
@@ -386,7 +444,8 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
         {entry.description && <p className="dam-wh-desc">{entry.description}</p>}
       </li>)}</ol>
     </section>)}
-    {view && <p className="dam-wh-note">按主题成章、章内按时间排序，跨用户层与全部项目；只读，不会修改或合并任何记忆。</p>}
+    <p className="dam-wh-note">时间线按主题成章、章内按时间排序；只读，不会修改或合并任何记忆。</p>
+    </details>}
   </section>
 }
 interface MergeHistoryEntry { id: string; target: string; title: string; at: string; kind: string; sources: string[]; body: string; available: boolean; canUndo: boolean }
@@ -886,9 +945,10 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         </details>}
         {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
       </div>
-      <MemoryGraphView request={request} onPick={node => { setGraphOpen(false); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, sourceId: node.sourceId }); setMergeRows(null); setMergePick([]); setMergeNote(''); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} />
+      <MemoryGraphView request={request} onPick={node => { setGraphOpen(false); setData(null); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, sourceId: node.sourceId }); setMergeRows(null); setMergePick([]); setMergeNote(''); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} />
       </> : arcOpen ? <MemoryArcView request={request} target={target} onPick={entry => {
         setArcOpen(false)
+        setData(null)
         setGraphPick({ scope: entry.scope === 'project' ? 'project' : 'user', name: entry.name, sourceId: entry.sourceId })
         setStatus('')
         setType('')

@@ -1,7 +1,7 @@
 /**
  * v1.0.0-rc.3 人物弧光（roadmap 1.7 P3，只读）。
  *
- * 把记忆按“主题成章、章内按时间”串成一条叙事线，回答“这些东西怎么一步步变成现在”。
+ * 当前概览按人物、项目及其他记忆分组；历史时间线按“主题成章、章内按时间”保留演变过程。
  * 与 v0.10.0 关系图互补：关系图看“此刻谁和谁相关”，弧光看“时间上怎么演变”。
  *
  * 纪律：
@@ -14,9 +14,10 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECT_FILE, errorCode, readRegular } from './storage-safety.ts'
-import { INDEX_FILENAME, parseMemory } from './store.ts'
+import { DEFAULT_IMPORTANCE, INDEX_FILENAME, parseMemory } from './store.ts'
 import { readTopicRegistry, UNCLASSIFIED_TOPIC, type TopicEntry } from './topics.ts'
 import { USER_SCOPE_DIR, type MemoryRecord, type MemoryScope, type MemoryStatus } from './types.ts'
+import { currentArcSources } from './arc-narrative.ts'
 
 /** 单次合成的记录上限：弧光是只读视图，宁可截断也不把整棵记忆树读进内存。 */
 export const MAX_ARC_RECORDS = 2000
@@ -45,6 +46,9 @@ export interface ArcSource {
   originPath?: string
   topic?: string
   status?: MemoryStatus
+  disabled?: boolean
+  pinned?: boolean
+  importance?: number
   createdMs?: number
   updatedMs?: number
   supersededBy?: string
@@ -89,6 +93,7 @@ export interface ArcSourceSummary {
 
 export interface ArcView {
   chapters: ArcChapter[]
+  overview: ArcOverview
   total: number
   /** 解析失败/读取失败而跳过的文件数。 */
   skipped: number
@@ -96,6 +101,24 @@ export interface ArcView {
   truncated: boolean
   sources: ArcSourceSummary[]
   generatedMs: number
+}
+
+export interface ArcOverviewSection {
+  id: string
+  title: string
+  count: number
+  summary: string
+  /** 可回到原始记录核对的代表条目；不返回正文。 */
+  highlights: ArcEntry[]
+}
+
+export interface ArcOverview {
+  /** 当前有效且未静音的记忆数；旧版本仍可在时间线里追溯。 */
+  activeTotal: number
+  profile: ArcOverviewSection[]
+  /** 项目来源与明确的项目主题；未归类的个人记忆不能混入。 */
+  projects: ArcOverviewSection[]
+  other: ArcOverviewSection[]
 }
 
 export interface ArcScan {
@@ -139,6 +162,76 @@ function toEntry(record: ArcSource): ArcEntry {
   }
 }
 
+function overviewScore(record: ArcSource, now: number): number {
+  const importance = record.importance ?? DEFAULT_IMPORTANCE[record.type as keyof typeof DEFAULT_IMPORTANCE] ?? 4
+  const at = record.updatedMs ?? record.createdMs
+  const days = at === undefined ? 0 : Math.max(0, Math.floor((now - at) / 86_400_000))
+  return (record.pinned ? 100 : 0) + importance * Math.pow(0.995, days)
+}
+
+function overviewSections(
+  groups: Map<string, ArcSource[]>,
+  titleOf: (id: string) => string,
+  now: number,
+): ArcOverviewSection[] {
+  return [...groups].map(([id, records]) => {
+    const ranked = [...records].sort((left, right) =>
+      overviewScore(right, now) - overviewScore(left, now)
+      || (right.updatedMs ?? right.createdMs ?? 0) - (left.updatedMs ?? left.createdMs ?? 0)
+      || left.name.localeCompare(right.name))
+    const seen = new Set<string>()
+    const highlights: ArcEntry[] = []
+    const points: string[] = []
+    for (const record of ranked) {
+      const point = (record.description.trim() || record.title?.trim() || record.name).replace(/\s+/gu, ' ').slice(0, 100)
+      const normalized = point.toLocaleLowerCase('zh-CN').replace(/[\s，。；;、.!！?？]/gu, '')
+      if (seen.has(normalized)) continue
+      seen.add(normalized)
+      highlights.push(toEntry(record))
+      points.push(point.replace(/[。；;]+$/u, ''))
+      if (points.length === 3) break
+    }
+    return { id, title: titleOf(id), count: records.length, summary: points.join('；') + (points.length ? '。' : ''), highlights }
+  }).sort((left, right) => right.count - left.count || left.title.localeCompare(right.title, 'zh'))
+}
+
+/** 跨全部来源汇总当前记忆；每条记录只进一个概览分组，不推断未写下的事实。 */
+export function buildArcOverview(records: readonly ArcSource[], topics: readonly TopicEntry[], now: number): ArcOverview {
+  const active = currentArcSources(records)
+  const titles = new Map(topics.map(topic => [topic.id, topic.title]))
+  const profile = new Map<string, ArcSource[]>()
+  const projects = new Map<string, ArcSource[]>()
+  const other = new Map<string, ArcSource[]>()
+  const sectionTitles = new Map<string, string>()
+  const projectTopics = new Set(active.filter(record => record.type === 'project' && record.topic?.trim() && record.topic?.trim() !== UNCLASSIFIED_TOPIC).map(record => record.topic!.trim()))
+  for (const record of active) {
+    const topic = record.topic?.trim() || UNCLASSIFIED_TOPIC
+    const isProject = record.type === 'project' || record.scope === 'project' || (topic !== UNCLASSIFIED_TOPIC && projectTopics.has(topic))
+    const target = isProject ? projects : record.type === 'user' || record.type === 'feedback' ? profile : other
+    let id: string
+    let title: string
+    if (isProject && topic === UNCLASSIFIED_TOPIC && record.scope === 'project') {
+      id = `source:${record.sourceId ?? record.originPath ?? record.origin}`
+      title = record.origin
+    } else if (isProject && topic === UNCLASSIFIED_TOPIC) {
+      id = 'user-projects'
+      title = '项目记忆'
+    } else if (topic !== UNCLASSIFIED_TOPIC) {
+      id = `topic:${topic}`
+      title = titles.get(topic) ?? topic
+    } else {
+      id = `type:${record.type}`
+      title = ({ user: '关于你', feedback: '偏好与纠正', reference: '参考资料', task: '待办事项' } as Record<string, string>)[record.type] ?? '其他记忆'
+    }
+    sectionTitles.set(id, title)
+    const list = target.get(id) ?? []
+    list.push(record)
+    target.set(id, list)
+  }
+  const titleOf = (id: string): string => sectionTitles.get(id) ?? id
+  return { activeTotal: active.length, profile: overviewSections(profile, titleOf, now), projects: overviewSections(projects, titleOf, now), other: overviewSections(other, titleOf, now) }
+}
+
 /**
  * 主题成章、章内按时间排序。
  *
@@ -150,6 +243,7 @@ export function buildArcView(
   topics: readonly TopicEntry[],
   options: { sources?: readonly ArcSourceSummary[]; skipped?: number; truncated?: boolean; now?: number } = {},
 ): ArcView {
+  const now = options.now ?? Date.now()
   const byId = new Map<string, TopicEntry>()
   for (const topic of topics) if (!byId.has(topic.id)) byId.set(topic.id, topic)
   const groups = new Map<string, ArcEntry[]>()
@@ -189,11 +283,12 @@ export function buildArcView(
 
   return {
     chapters,
+    overview: buildArcOverview(records, topics, now),
     total: records.length,
     skipped: options.skipped ?? 0,
     truncated: options.truncated ?? false,
     sources: [...(options.sources ?? [])],
-    generatedMs: options.now ?? Date.now(),
+    generatedMs: now,
   }
 }
 
@@ -209,6 +304,9 @@ function toSource(record: MemoryRecord, origin: string, originPath: string | und
     ...(originPath !== undefined ? { originPath } : {}),
     ...(record.topic !== undefined ? { topic: record.topic } : {}),
     ...(record.status !== undefined ? { status: record.status } : {}),
+    ...(record.disabled === true ? { disabled: true } : {}),
+    ...(record.pinned === true ? { pinned: true } : {}),
+    ...(record.importance !== undefined ? { importance: record.importance } : {}),
     ...(record.createdMs !== undefined ? { createdMs: record.createdMs } : {}),
     ...(record.updatedMs !== undefined ? { updatedMs: record.updatedMs } : {}),
     ...(record.supersededBy !== undefined ? { supersededBy: record.supersededBy } : {}),

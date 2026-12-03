@@ -157,6 +157,7 @@ describe('consolidation idle trigger (v0.12.3)', () => {
 
     // 没有 agent/created;路由由 resolveRoute 从宿主注册表补取(这里的 session/event 已经触发过)。
     expect(handle.diagnostics()).toMatchObject({ captures: 1, routes: 1, agents: 0, autoSummarize: true })
+    expect(handle.arcModelRoute()).toMatchObject({ provider: 'provider-a', model: 'model-a', sessionId: 's1' })
     const rows = handle.recent(3)
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ id: 's1', cwd })

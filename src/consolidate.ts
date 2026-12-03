@@ -550,6 +550,8 @@ export interface ConsolidationHandle {
   summarize: (sessionId: SessionId) => Promise<ConsolidationRunOutcome>
   /** 面板空状态诊断:说明为什么没有候选会话(只计数,不读正文)。 */
   diagnostics: () => ConsolidationDiagnostics
+  /** 人物弧光手动整理使用的当前模型路由；不触发会话总结。 */
+  arcModelRoute: () => { provider: string; model: string; sessionId: string } | undefined
 }
 
 export function registerConsolidation(ctx: Context, store: MemoryStore, options: ConsolidationOptions): ConsolidationHandle {
@@ -1089,6 +1091,27 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     }
   }
 
+  const arcModelRoute = (): { provider: string; model: string; sessionId: string } | undefined => {
+    const sessions = liveRootSessions().flatMap(session => {
+      try {
+        const route = resolveRoute(session.id) ?? routeOf(session)
+        return route ? [{ session, at: transcriptOf(session)?.lastAt ?? captures.get(session.id)?.lastAt ?? 0, route }] : []
+      } catch {
+        return []
+      }
+    })
+    if (sessions.length === 0) {
+      for (const [id, capture] of captures) {
+        const route = resolveRoute(id)
+        if (route) sessions.push({ session: { id } as LiveSessionLike, at: capture.lastAt, route })
+      }
+    }
+    sessions.sort((a, b) => b.at - a.at || a.session.id.localeCompare(b.session.id))
+    const selected = sessions[0]
+    if (!selected?.route) return undefined
+    return { provider: selected.route.provider, model: selected.route.model, sessionId: selected.session.id }
+  }
+
   return {
     // 词集原料:最近 6 条 USER 行(剥前缀),拼接截 1200 字符防词集膨胀
     getQueryText: sessionId => {
@@ -1109,6 +1132,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     recent,
     summarize,
     diagnostics,
+    arcModelRoute,
   }
 }
 

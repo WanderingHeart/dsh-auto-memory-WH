@@ -1,5 +1,49 @@
 # Changelog
 
+## [1.1.0] — 2026-12-02
+
+- Summarize current cross-conversation memories in Character Arc, with source-linked personal and project sections. Keep automatic and manual conversation summaries available.
+- Let users generate a longer overview on demand, then restore it after restart while its source memories remain unchanged. Show the latest cited project-memory date so older project status has a clear time anchor.
+- Hide common forms of exact identifiers in model input and generated overview text; use temporary source aliases during generation and resolve source links locally.
+- Open source memories directly from the overview without a transient false missing-memory message.
+- Base graph links on memory content, including matches between one record's title and another's description or body. Type and timing alone cannot create links. Show isolated nodes as visible small circles.
+
+## [1.1.0-rc.8] — 2026-12-02 (isolated preview)
+
+- Clear stale list data immediately when opening a source memory from Character Arc or the graph, avoiding a brief false “memory not found” message while the exact source loads.
+
+## [1.1.0-rc.7] — 2026-12-02 (isolated preview)
+
+- Replace source keys with temporary aliases during model calls, then map citations back to saved memories locally. This keeps source names and project-directory identifiers out of model input.
+
+## [1.1.0-rc.6] — 2026-12-02 (isolated preview)
+
+- Save manually generated Character Arc narratives as a separate derived cache, restore them after restart, and invalidate them when the underlying saved memories change. Ignore damaged cache files.
+- Send each record's last saved date to the model and label project sections with the latest cited record date, so historical project status is not presented without a time anchor.
+- Hide student numbers, contact details and identity numbers from model inputs and generated overview text while keeping project issue numbers and dates available.
+
+## [1.1.0-rc.5] — 2026-12-02 (isolated preview)
+
+- Collapse the extractive category view after a model-generated narrative is available, keeping the source-linked categories one click away instead of showing duplicate summaries together.
+
+## [1.1.0-rc.4] — 2026-12-02 (isolated preview)
+
+- Add an optional, manually triggered Character Arc narrative using the model selected by the most recently active DSH conversation. It reads current memory titles and descriptions, never conversation transcripts or memory bodies.
+- Require every generated section to link to saved source memories. Reject incomplete, invalid or oversized responses rather than presenting unsupported claims as a complete overview.
+- Reuse a generated overview only while the desktop plugin is running and the source-memory fingerprint remains unchanged. Keep the existing automatic and manual conversation summarization unchanged.
+
+## [1.1.0-rc.3] — 2026-12-02 (isolated preview)
+
+- Separate the Character Arc overview into personal facts and preferences, project progress, and other memories without repeating the same record in multiple sections.
+- Group unclassified project memories by their actual project source. Do not sweep unclassified personal memories into project progress; omit disputed records from the current overview.
+- Clarify that the overview summarizes saved memories from conversations, including newly saved automatic or manual summaries, rather than reading every conversation transcript directly.
+
+## [1.1.0-rc.2] — 2026-12-02 (isolated preview)
+
+- Open Character Arc with a cross-source overview of current memories, including project progress assembled from project topics across user and project sources.
+- Exclude disabled and superseded records from the current overview while keeping the historical timeline available for inspection.
+- Link each representative point to its original memory. Keep existing automatic and manual conversation summarization unchanged.
+
 ## [1.0.4] — 2026-12-02
 
 - Show one cross-source memory library and relationship graph without the scope or workspace selector. Preserve source identity when opening same-name records and when building Character Arc entries.
