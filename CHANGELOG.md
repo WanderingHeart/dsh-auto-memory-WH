@@ -6,6 +6,7 @@
   - Separate attempted consolidation runs from processed transcript cursors so `max-tokens` truncation, parse/LLM errors, and partial write failures remain retryable manually while suppressing duplicate automatic calls on identical content, budget, and model.
   - Track monotonic offsets across the 40-line / 24,000-character sliding capture buffer, chunk long sessions along message boundaries (up to 4 chunks, 1–2 candidates per chunk), raise default `autoSummarizeMaxTokens` to `4096`, and deduplicate identical updates idempotently on retry.
   - Persist privacy-safe consolidation diagnostics and per-session progress locally in `.wh-consolidation-runs.json` (30-day retention, max 50 runs, no transcript text or raw session IDs), show prior failure hints in the Summarize popover, and classify zero-write outcomes (`[]`, all-duplicate, low-quality, low-importance, chitchat, invalid).
+  - Tolerate temporary files that disappear between directory listing and inspection while initializing a new memory store on Windows.
 - **Relationship graph & navigation improvements**:
   - Link memories across topics on distinctive shared Chinese fact phrases while filtering common template phrases.
   - Return from a canceled new-memory draft or Character Arc to the graph or full list that opened it, and reload whichever view is active from the top Refresh button (with layout preservation and one-turn rotation).

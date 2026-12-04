@@ -133,7 +133,13 @@ async function validateFormat(root: string): Promise<void> {
     const entries = (await fs.readdir(root)).filter(name => name !== ROOT_LOCK + '.lock')
     for (const name of entries) {
       const target = inside(root, name)
-      const stat = await fs.lstat(target)
+      let stat
+      try { stat = await fs.lstat(target) }
+      catch (error) {
+        // An atomic writer may rename away a temporary entry between readdir and lstat.
+        if (errorCode(error) === 'ENOENT') continue
+        throw error
+      }
       if (!stat.isDirectory() || (await fs.readdir(target)).length !== 0) throw new Error('Unmarked existing data requires a migration plan')
     }
     await durableWrite(file, JSON.stringify({ format: 'dsh-auto-memory-wh', version: 1 }) + '\n')
