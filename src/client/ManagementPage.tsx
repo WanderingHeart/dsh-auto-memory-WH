@@ -9,21 +9,61 @@ interface GraphEdgeView { from: string; to: string; score: number }
 interface GraphView { nodes: GraphNodeView[]; edges: GraphEdgeView[]; thresholds: { weak: number; strong: number } }
 interface GraphPick { scope: Scope; name: string; sourceId?: string }
 interface Row { name: string; scope?: Scope; sourceId?: string; title?: string; description: string; type: string; body?: string; revision: string; status: string; pinned?: boolean; disabled?: boolean; trustReason?: string; supersededBy?: string; supersedes?: string; topic?: string; dueAt?: number; remindAt?: number; priority?: number; taskStatus?: string }
-interface ListResult { records: Row[]; total: number; offset: number; limit: number; issues: string[]; maxBytes: number; storage: { root: string; rootSource?: string; readOnly: boolean; reason?: string; formatVersion: number | null; lastBackup: string | null }; audit: { degraded: boolean; dropped: number; pending: number; maxBytes: number; retentionDays: number }; schedule?: { available: boolean; mapped: number; lastReconcileAt?: number; lastError?: string }; consolidation?: { enabled: boolean; idleMinutes?: number; runs: number; lastAt?: number; lastOutcome?: string; lastCreated: number; lastUpdated: number; lastSkipped: number; totals?: { written: number; skipped: number } }; features?: MemoryFeatures }
+interface SkipBreakdownView { empty?: boolean; duplicate?: number; lowImportance?: number; lowQuality?: number; chitchat?: number; invalid?: number; missingEvidence?: number; writeErrors?: number }
+interface ConsolidationRunView { at: number; trigger?: string; sessionKey?: string; outcome: string; reason?: string; maxTokens?: number; chunks?: number; candidates?: number; created: number; updated: number; superseded: number; skipped: number; skipDetail?: SkipBreakdownView }
+interface ListResult { records: Row[]; total: number; offset: number; limit: number; issues: string[]; maxBytes: number; storage: { root: string; rootSource?: string; readOnly: boolean; reason?: string; formatVersion: number | null; lastBackup: string | null }; audit: { degraded: boolean; dropped: number; pending: number; maxBytes: number; retentionDays: number }; schedule?: { available: boolean; mapped: number; lastReconcileAt?: number; lastError?: string }; consolidation?: { enabled: boolean; idleMinutes?: number; runs: number; lastAt?: number; lastOutcome?: string; lastReason?: string; lastTrigger?: string; lastMaxTokens?: number; lastCreated: number; lastUpdated: number; lastSuperseded?: number; lastSkipped: number; lastSkipDetail?: SkipBreakdownView; totals?: { written: number; skipped: number }; retentionDays?: number; recentRuns?: ConsolidationRunView[] }; features?: MemoryFeatures }
 /** v0.12.0：宿主没给 features（旧 mock/旧宿主）时按全功能渲染，保持既有测试不变。 */
 /** v0.12.3：工具栏「总结」浮层里的候选会话。 */
-interface SummarySession { id: string; cwd?: string; title?: string; lastActivityAt: number; lines: number }
+interface SummarySessionFailure { outcome: string; at: number; maxTokens: number; written: number }
+interface SummarySession { id: string; cwd?: string; title?: string; lastActivityAt: number; lines: number; lastFailure?: SummarySessionFailure }
 interface SummaryDiagnostics { captures: number; routes: number; agents: number; autoSummarize: boolean }
 const SUMMARY_REASONS: Record<string, string> = {
   'too-short': '这段对话还太短，至少要 2 个用户轮次、600 字符。',
   'nothing-new': '没有新的内容可总结。',
   busy: '这个会话正在总结，请稍候。',
   'llm-unavailable': '当前没有可用的模型服务。',
-  'llm-error': '模型调用失败，稍后可在会话结束时自动重试。',
+  'llm-error': '模型调用失败，0 条写入；会话已保留，可稍后重试。',
   aborted: '总结被中止。',
-  truncated: '输出被截断，这次没有写入；可以调大 autoSummarizeMaxTokens。',
-  'parse-error': '模型输出格式不符合要求，这次没有写入。',
-  failed: '总结失败，请查看插件日志。',
+  truncated: '输出被截断，这次没有写入（0 条写入）；会话已保留，可以调大 autoSummarizeMaxTokens 后重试。',
+  'parse-error': '模型输出格式不符合要求，这次没有写入（0 条写入）；会话已保留，可直接重试。',
+  'partial-write-failed': '部分写入后遇到存储异常中断；会话已保留，修复存储后可安全重试。',
+  'retry-suppressed': '相同内容在当前配置下已尝试过并失败，调整配置或产生新对话后会自动重试，也可手动重试。',
+  failed: '总结失败，0 条写入；会话已保留，请查看插件日志。',
+}
+function formatSkipDetail(detail: SkipBreakdownView | undefined): string {
+  if (!detail) return ''
+  const parts: string[] = []
+  if (detail.duplicate) parts.push(`重复 ${detail.duplicate} 条`)
+  if (detail.lowQuality) parts.push(`质量不达标 ${detail.lowQuality} 条`)
+  if (detail.lowImportance) parts.push(`重要度不足 ${detail.lowImportance} 条`)
+  if (detail.chitchat) parts.push(`闲聊 ${detail.chitchat} 条`)
+  if (detail.invalid) parts.push(`字段无效 ${detail.invalid} 条`)
+  if (detail.missingEvidence) parts.push(`缺少可核对依据 ${detail.missingEvidence} 条`)
+  return parts.join('、')
+}
+function zeroWriteFeedback(reason: string | undefined, skipDetail: SkipBreakdownView | undefined): string {
+  if (reason === 'empty') return '总结完成，没有新增记忆（模型返回空结果，未发现值得长期保存的新事实）。'
+  if (reason === 'all-duplicate') return '总结完成，没有新增记忆（候选均与已有记忆重复，已跳过）。'
+  if (reason === 'low-quality') return '总结完成，没有新增记忆（候选名称过于通用或质量未达标）。'
+  if (reason === 'low-importance') return '总结完成，没有新增记忆（候选重要度未达到门槛）。'
+  if (reason === 'chitchat') return '总结完成，没有新增记忆（内容属于寒暄或闲聊）。'
+  if (reason === 'invalid-candidates') return '总结完成，没有新增记忆（候选缺少有效字段或依据）。'
+  const detailText = formatSkipDetail(skipDetail)
+  if (detailText) return `总结完成，没有新增记忆（${detailText}）。`
+  return '总结完成，没有新增记忆；内容可能重复或未达到记忆质量要求。'
+}
+function sessionFailureHint(failure: SummarySessionFailure): string {
+  if (failure.outcome === 'truncated') return `本会话上次因输出截断，0 条写入（上限 ${failure.maxTokens}），可调整后重试`
+  if (failure.outcome === 'parse-error') return '本会话上次输出格式异常，0 条写入，可点击重试'
+  if (failure.outcome === 'llm-error') return '本会话上次模型调用失败，0 条写入，可点击重试'
+  if (failure.outcome === 'partial-write-failed') return `本会话上次写入 ${failure.written} 条后中断，可点击继续重试`
+  return '本会话上次总结失败，0 条写入，可点击重试'
+}
+function triggerLabel(trigger: string | undefined): string {
+  if (trigger === 'manual') return '手动'
+  if (trigger === 'idle') return '闲置'
+  if (trigger === 'dispose') return '会话结束'
+  return ''
 }
 /** 相对时间：面板浮层里只需粗粒度。 */
 function relativeActivity(at: number): string {
@@ -108,6 +148,26 @@ function idleCadenceLabel(minutes: number | undefined): string {
   return `闲置 ${value} 分钟触发一次`
 }
 
+function consolidationOutcomeLabel(outcome: string | undefined, reason: string | undefined): string {
+  if (outcome === 'written') return '已写入记忆'
+  if (outcome === 'nothing-written') {
+    if (reason === 'empty') return '未产生可保存的新记忆（模型返回空结果）'
+    if (reason === 'all-duplicate') return '未产生可保存的新记忆（全部重复）'
+    if (reason === 'low-quality') return '未产生可保存的新记忆（质量不足）'
+    if (reason === 'low-importance') return '未产生可保存的新记忆（重要度不足）'
+    if (reason === 'chitchat') return '未产生可保存的新记忆（寒暄闲聊）'
+    if (reason === 'invalid-candidates') return '未产生可保存的新记忆（候选无效）'
+    return '未产生可保存的新记忆'
+  }
+  if (outcome === 'skipped') return reason === 'too-few-turns' ? '未达到用户发言轮次门槛' : reason === 'too-short' ? '未达到字数门槛' : '未达到总结门槛'
+  if (outcome === 'truncated') return '模型输出被截断，未写入'
+  if (outcome === 'parse-error') return '模型输出格式错误，未写入'
+  if (outcome === 'llm-error') return '模型调用失败，未写入'
+  if (outcome === 'partial-write-failed') return '部分写入后中断，可重试'
+  if (outcome === 'failed') return '总结失败，未写入'
+  return '结果未记录'
+}
+
 function sanitizeTargetName(value: string): string {
   return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'merged-memory'
 }
@@ -135,7 +195,7 @@ function graphNodeKey(node: Pick<GraphNodeView, 'scope' | 'name'>): string {
   return `${('sourceId' in node && node.sourceId) || node.scope}:${node.name}`
 }
 
-function MemoryGraphView({ request, onPick }: { request: MemoryFace['request']; onPick: (node: GraphNodeView) => void }): ReactNode {
+function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['request']; onPick: (node: GraphNodeView) => void; refresh: number }): ReactNode {
   const [view, setView] = useState<GraphView | null>(null)
   const [error, setError] = useState('')
   const [hover, setHover] = useState<string | null>(null)
@@ -144,6 +204,7 @@ function MemoryGraphView({ request, onPick }: { request: MemoryFace['request']; 
   const projectedRef = useRef<ReadonlyMap<string, { x: number; y: number; depth: number; scale: number }> | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const nodesRef = useRef<GraphNode[]>([])
+  const layoutSignatureRef = useRef('')
   const rotationRef = useRef({ x: -0.22, y: 0.5 })
   const pointerInsideRef = useRef(false)
   const speedTransitionRef = useRef({ from: 1, to: 1, startedAt: 0 })
@@ -174,15 +235,22 @@ function MemoryGraphView({ request, onPick }: { request: MemoryFace['request']; 
         const result = await request('relatedness.graphAll', { threshold: 20 }, 'POST') as GraphView
         if (!alive) return
         setView(result)
-        nodesRef.current = relaxGraph(seedGraph(result.nodes), result.edges)
-        fitRef.current = { width: 0, height: 0, zoom: 1 }
-        zoomRef.current = 1
+        const layoutSignature = JSON.stringify([
+          result.nodes.map(graphNodeKey).sort(),
+          result.edges.map(edge => `${edge.from}\u0000${edge.to}`).sort(),
+        ])
+        if (layoutSignature !== layoutSignatureRef.current) {
+          nodesRef.current = relaxGraph(seedGraph(result.nodes), result.edges)
+          fitRef.current = { width: 0, height: 0, zoom: 1 }
+          zoomRef.current = 1
+          layoutSignatureRef.current = layoutSignature
+        }
       } catch (failure) {
         if (alive) setError(message(failure))
       }
     })()
     return () => { alive = false }
-  }, [request])
+  }, [request, refresh])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -347,7 +415,7 @@ function MemoryGraphView({ request, onPick }: { request: MemoryFace['request']; 
  * 与关系图互补：关系图看“此刻谁和谁相关”，弧光看“时间上怎么演变”。
  * 跨用户层与全部项目合成，只读；点击条目跳到该条记忆。
  */
-function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFace['request']; target: { scope: Scope; sessionId?: string }; onPick: (entry: ArcEntryView) => void; onClose: () => void }): ReactNode {
+function MemoryArcView({ request, target, onPick, onClose, refresh }: { request: MemoryFace['request']; target: { scope: Scope; sessionId?: string }; onPick: (entry: ArcEntryView) => void; onClose: () => void; refresh: number }): ReactNode {
   const [view, setView] = useState<ArcViewData | null>(null)
   const [error, setError] = useState('')
   const [narrative, setNarrative] = useState<ArcNarrativeView | null>(null)
@@ -364,7 +432,7 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
       }
     })()
     return () => { alive = false }
-  }, [request, target])
+  }, [request, target, refresh])
   const when = (at: number): string => at > 0 ? new Date(at).toLocaleDateString('zh-CN') : '时间未知'
   const generateNarrative = async (): Promise<void> => {
     setError('')
@@ -388,7 +456,7 @@ function MemoryArcView({ request, target, onPick, onClose }: { request: MemoryFa
     <div className="dam-wh-toolbar">
       <strong>人物弧光</strong>
       <span className="dam-wh-note">{view ? `汇总已保存的记忆 · ${view.overview.activeTotal} 条当前记忆` : '正在整理…'}</span>
-      <button className="dam-wh-btn" onClick={onClose}>返回列表</button>
+      <button className="dam-wh-btn" onClick={onClose}>返回</button>
     </div>
     {error && <p role="alert">{error}</p>}
     {view?.truncated && <p role="alert">记录过多，只整理了前 {view.total} 条；弧光是只读视图，不影响存储。</p>}
@@ -485,8 +553,10 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const [backupInfo, setBackupInfo] = useState<{ enabled: boolean; intervalHours: number; keep: number; last: { createdAt: string; files: number } | null } | null>(null)
   const [panel, setPanel] = useState<PanelKind | null>(null)
   const [graphOpen, setGraphOpen] = useState(true)
+  const [draftReturnToGraph, setDraftReturnToGraph] = useState(false)
   const [graphPick, setGraphPick] = useState<GraphPick | null>(null)
   const [arcOpen, setArcOpen] = useState(false)
+  const [arcReturnToGraph, setArcReturnToGraph] = useState(false)
   /** v1.0.0-rc.7：JSON 包导入——文件内容、只读预演与冲突策略。 */
   const [transferPlan, setTransferPlan] = useState<{ pkg: unknown; plan: ImportPlanView; bytes: number; records: number } | null>(null)
   const [transferChoice, setTransferChoice] = useState<'skip' | 'fork'>('skip')
@@ -539,6 +609,11 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       setType('')
       setOffset(0)
     }
+  }
+  const cancelDraft = (): void => {
+    if (draft?.expectedRevision === null && draftReturnToGraph) setGraphOpen(true)
+    setDraft(null)
+    setRelated(null)
   }
   useEffect(() => {
     const root = rootRef.current
@@ -636,7 +711,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
       if (historyOpen) { setHistoryOpen(false); historyButtonRef.current?.focus(); return }
-      if (draft) { setDraft(null); setRelated(null) }
+      if (draft) cancelDraft()
       if (mergeRows) { setMergeRows(null); setMergePick([]); setAutoMerge(null) }
       if (status) setStatus('')
       if (type) setType('')
@@ -657,7 +732,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown) }
-  }, [historyOpen, draft, mergeRows, status, type, searchOpen, settingsOpen, filterOpen, summaryOpen, panel])
+  }, [historyOpen, draft, draftReturnToGraph, mergeRows, status, type, searchOpen, settingsOpen, filterOpen, summaryOpen, panel])
   useEffect(() => {
     if (draft && !editorWasOpenRef.current) editorFocusPendingRef.current = true
     if (!draft && editorWasOpenRef.current) {
@@ -821,8 +896,13 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     setSummaryRunning(id)
     setSummaryNote('正在总结…')
     try {
-      const result = await request('consolidation.run', { sessionId: id }, 'POST') as { ok: boolean; reason?: string }
-      const note = result.ok ? '已写入，可在列表里查看。' : (SUMMARY_REASONS[result.reason ?? ''] ?? '没有可写入的内容。')
+      const result = await request('consolidation.run', { sessionId: id }, 'POST') as { ok: boolean; written?: number; reason?: string; skipDetail?: SkipBreakdownView }
+      const note = result.ok
+        ? result.written === 0 ? zeroWriteFeedback(result.reason, result.skipDetail)
+          : result.written === undefined ? '总结完成，请在列表里确认是否有新记忆。' : `已写入 ${result.written} 条记忆，可在列表里查看。`
+        : result.reason === 'partial-write-failed' && typeof result.written === 'number'
+          ? `部分写入后中断（已写入 ${result.written} 条）；会话已保留，排查存储后可安全重试去重。`
+          : (SUMMARY_REASONS[result.reason ?? ''] ?? '没有可写入的内容。')
       await loadSummarySessions()
       setSummaryNote(note)
       reload()
@@ -832,6 +912,27 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       setSummaryRunning(null)
     }
   }
+  const renderSummaryMenu = (): ReactNode => features.autoSummarize ? <details className="dam-wh-filter" ref={summaryRef} onToggle={event => {
+    const open = (event.target as HTMLDetailsElement).open
+    setSummaryOpen(open)
+    if (open) void loadSummarySessions()
+  }}>
+    <summary className="dam-wh-btn">总结{summaryRunning ? ' · 进行中' : ''}</summary>
+    <div className="dam-wh-filter-menu dam-wh-summary-menu" role="group" aria-label="选择要总结的会话">
+      <div className="dam-wh-summary-head">
+        <p className="dam-wh-note">选一个最近活跃的会话，立即把尚未摘要的对话整理成记忆。</p>
+        <button className="dam-wh-icon-btn" aria-label="刷新总结会话" title="刷新" disabled={summaryRunning !== null} onClick={() => { void loadSummarySessions() }}><RefreshIcon /></button>
+      </div>
+      {summarySessions === null && <p role="status">正在读取会话…</p>}
+      {summarySessions?.length === 0 && <p role="status">没有可总结的活跃会话。只有在宿主内存里、且包含对话内容的会话才会列出。{summaryDiag && `（内存中 ${summaryDiag.captures} 个会话、${summaryDiag.routes} 个有模型路由、${summaryDiag.agents} 个活跃代理）`}</p>}
+      {summarySessions?.map(row => <button key={row.id} className="dam-wh-btn dam-wh-summary-row" title={row.cwd} disabled={busy || summaryRunning !== null} onClick={() => { void runSummary(row.id) }}>
+        <span className="dam-wh-summary-cwd">{sessionLabel(row)}</span>
+        <span className="dam-wh-summary-meta">{summaryRunning === row.id ? '总结中…' : `${relativeActivity(row.lastActivityAt)} · ${row.lines} 行未固化`}</span>
+        {row.lastFailure && <span className="dam-wh-summary-warn">{sessionFailureHint(row.lastFailure)}</span>}
+      </button>)}
+      {summaryNote && <p className="dam-wh-note" role="status">{summaryNote}</p>}
+    </div>
+  </details> : null
   const editor = draft ? (
     <section aria-label="记忆编辑器" className="dam-wh-group dam-wh-editor">
     <h2>编辑</h2>
@@ -847,7 +948,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     : <ul>{related.view.items.map(item => <li key={item.scope + ':' + item.name}><SimilarityBar value={item.score / 100} label="相关度" /><span>{item.strength === 'strong' ? '强相关' : '弱相关'} · {item.name}（{item.scope === 'project' ? '项目' : '用户'}）</span></li>)}</ul>}
     </details>}
     <p className="dam-wh-editor-review">保存后立即生效，并会在下一次会话自动使用。</p>
-    <div className="dam-wh-toolbar"><button className="dam-wh-btn dam-wh-btn-primary" disabled={busy} onClick={save}>保存</button><button disabled={busy} onClick={() => setDraft(null)}>取消</button></div>
+    <div className="dam-wh-toolbar"><button className="dam-wh-btn dam-wh-btn-primary" disabled={busy} onClick={save}>保存</button><button disabled={busy} onClick={cancelDraft}>取消</button></div>
     </section>
   ) : null
 
@@ -868,7 +969,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         <input ref={searchInputRef} aria-label="搜索记忆" placeholder="搜索记忆" tabIndex={searchOpen ? 0 : -1} value={query} maxLength={256} onChange={event => { setQuery(event.target.value); setOffset(0) }} onKeyDown={event => { if (event.key === 'Escape') setSearchOpen(false) }} />
       </label>
       <button className="dam-wh-icon-btn" aria-label="搜索" title="搜索" onClick={() => { setSearchOpen(open => { const next = !open; if (next) setTimeout(() => searchInputRef.current?.focus(), 0); return next }) }}><SearchIcon /></button>
-      <button ref={refreshButtonRef} className="dam-wh-icon-btn" aria-label="刷新" title="刷新" onClick={reload} disabled={busy}><RefreshIcon /></button>
+      <button ref={refreshButtonRef} className="dam-wh-icon-btn" aria-label="刷新" title="刷新" onClick={reload} disabled={busy}><span key={refresh} className={refresh > 0 ? 'dam-wh-refresh-turn' : undefined}><RefreshIcon /></span></button>
       <details className="dam-wh-settings" ref={settingsRef} onToggle={event => setSettingsOpen((event.target as HTMLDetailsElement).open)}>
         <summary className="dam-wh-icon-btn" aria-label="设置" title="设置"><GearIcon /></summary>
         <div className="dam-wh-settings-menu" role="group" aria-label="设置菜单">
@@ -920,33 +1021,14 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       <div className="dam-wh-toolbar dam-wh-toolbar--primary">
         <button className="dam-wh-btn" disabled={busy} onClick={() => { setGraphOpen(false); setQuery(''); setStatus(''); setType(''); setOffset(0) }}>查看完整记忆</button>
         <button className="dam-wh-btn" disabled={busy || !!graphPick || (draft !== null && draft.expectedRevision !== null) || (data.storage.readOnly && !(draft !== null && draft.expectedRevision === null))} onClick={() => {
-          if (draft && draft.expectedRevision === null) { setDraft(null); setRelated(null); return }
-          rememberFocus(); setGraphOpen(false); setArcOpen(false); setDraft({ row: { name: '', description: '', type: 'reference', status: 'candidate', revision: '', scope: 'user', sourceId: 'user' }, scope: 'user', sourceId: 'user', body: '', expectedRevision: null })
+          if (draft && draft.expectedRevision === null) { cancelDraft(); return }
+          rememberFocus(); setDraftReturnToGraph(true); setGraphOpen(false); setArcOpen(false); setDraft({ row: { name: '', description: '', type: 'reference', status: 'candidate', revision: '', scope: 'user', sourceId: 'user' }, scope: 'user', sourceId: 'user', body: '', expectedRevision: null })
         }}>{draft && draft.expectedRevision === null ? '新增：取消' : '新建'}</button>
-        {features.autoSummarize && <details className="dam-wh-filter" ref={summaryRef} onToggle={event => {
-          const open = (event.target as HTMLDetailsElement).open
-          setSummaryOpen(open)
-          if (open) void loadSummarySessions()
-        }}>
-          <summary className="dam-wh-btn">总结{summaryRunning ? ' · 进行中' : ''}</summary>
-          <div className="dam-wh-filter-menu dam-wh-summary-menu" role="group" aria-label="选择要总结的会话">
-            <div className="dam-wh-summary-head">
-              <p className="dam-wh-note">选一个最近活跃的会话，立即把尚未摘要的对话整理成记忆。</p>
-              <button className="dam-wh-icon-btn" aria-label="刷新总结会话" title="刷新" disabled={summaryRunning !== null} onClick={() => { void loadSummarySessions() }}><RefreshIcon /></button>
-            </div>
-            {summarySessions === null && <p role="status">正在读取会话…</p>}
-            {summarySessions?.length === 0 && <p role="status">没有可总结的活跃会话。只有在宿主内存里、且包含对话内容的会话才会列出。{summaryDiag && `（内存中 ${summaryDiag.captures} 个会话、${summaryDiag.routes} 个有模型路由、${summaryDiag.agents} 个活跃代理）`}</p>}
-            {summarySessions?.map(row => <button key={row.id} className="dam-wh-btn dam-wh-summary-row" title={row.cwd} disabled={busy || summaryRunning !== null} onClick={() => { void runSummary(row.id) }}>
-              <span className="dam-wh-summary-cwd">{sessionLabel(row)}</span>
-              <span className="dam-wh-summary-meta">{summaryRunning === row.id ? '总结中…' : `${relativeActivity(row.lastActivityAt)} · ${row.lines} 行未固化`}</span>
-            </button>)}
-            {summaryNote && <p className="dam-wh-note" role="status">{summaryNote}</p>}
-          </div>
-        </details>}
-        {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
+        {renderSummaryMenu()}
+        {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcReturnToGraph(true); setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
       </div>
-      <MemoryGraphView request={request} onPick={node => { setGraphOpen(false); setData(null); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, sourceId: node.sourceId }); setMergeRows(null); setMergePick([]); setMergeNote(''); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} />
-      </> : arcOpen ? <MemoryArcView request={request} target={target} onPick={entry => {
+      <MemoryGraphView request={request} refresh={refresh} onPick={node => { setGraphOpen(false); setData(null); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, sourceId: node.sourceId }); setMergeRows(null); setMergePick([]); setMergeNote(''); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} />
+      </> : arcOpen ? <MemoryArcView request={request} refresh={refresh} target={target} onPick={entry => {
         setArcOpen(false)
         setData(null)
         setGraphPick({ scope: entry.scope === 'project' ? 'project' : 'user', name: entry.name, sourceId: entry.sourceId })
@@ -954,36 +1036,17 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         setType('')
         setQuery(entry.name)
         setOffset(0)
-      }} onClose={() => setArcOpen(false)} />
+      }} onClose={() => { setArcOpen(false); setGraphOpen(arcReturnToGraph) }} />
       : data && <>
       {data.audit.degraded && <p role="alert">审计已降级，记录可能不完整。请检查存储与锁状态。</p>}
       {data.issues.length > 0 && <p role="alert">有 {data.issues.length} 项文件或存储异常，未将异常内容当作有效记忆。</p>}
       {!graphPick && <div className="dam-wh-toolbar dam-wh-toolbar--primary">
         <button className="dam-wh-btn" disabled={busy || !!draft} onClick={() => { setGraphPick(null); setGraphOpen(true); setArcOpen(false); setQuery(''); setStatus(''); setType(''); setOffset(0) }}>返回关系图</button>
         <button className="dam-wh-btn" disabled={busy || !!graphPick || (draft !== null && draft.expectedRevision !== null) || (data.storage.readOnly && !(draft !== null && draft.expectedRevision === null))} onClick={() => {
-          if (draft && draft.expectedRevision === null) { setDraft(null); setRelated(null); return }
-          rememberFocus(); setGraphOpen(false); setArcOpen(false); setDraft({ row: { name: '', description: '', type: 'reference', status: 'candidate', revision: '', scope: 'user', sourceId: 'user' }, scope: 'user', sourceId: 'user', body: '', expectedRevision: null })
+          if (draft && draft.expectedRevision === null) { cancelDraft(); return }
+          rememberFocus(); setDraftReturnToGraph(false); setGraphOpen(false); setArcOpen(false); setDraft({ row: { name: '', description: '', type: 'reference', status: 'candidate', revision: '', scope: 'user', sourceId: 'user' }, scope: 'user', sourceId: 'user', body: '', expectedRevision: null })
         }}>{draft && draft.expectedRevision === null ? '新增：取消' : '新建'}</button>
-        {features.autoSummarize && <details className="dam-wh-filter" ref={summaryRef} onToggle={event => {
-          const open = (event.target as HTMLDetailsElement).open
-          setSummaryOpen(open)
-          if (open) void loadSummarySessions()
-        }}>
-          <summary className="dam-wh-btn">总结{summaryRunning ? ' · 进行中' : ''}</summary>
-          <div className="dam-wh-filter-menu dam-wh-summary-menu" role="group" aria-label="选择要总结的会话">
-            <div className="dam-wh-summary-head">
-              <p className="dam-wh-note">选一个最近活跃的会话，立即把尚未摘要的对话整理成记忆。</p>
-              <button className="dam-wh-icon-btn" aria-label="刷新总结会话" title="刷新" disabled={summaryRunning !== null} onClick={() => { void loadSummarySessions() }}><RefreshIcon /></button>
-            </div>
-            {summarySessions === null && <p role="status">正在读取会话…</p>}
-            {summarySessions?.length === 0 && <p role="status">没有可总结的活跃会话。只有在宿主内存里、且包含对话内容的会话才会列出。{summaryDiag && `（内存中 ${summaryDiag.captures} 个会话、${summaryDiag.routes} 个有模型路由、${summaryDiag.agents} 个活跃代理）`}</p>}
-            {summarySessions?.map(row => <button key={row.id} className="dam-wh-btn dam-wh-summary-row" title={row.cwd} disabled={busy || summaryRunning !== null} onClick={() => { void runSummary(row.id) }}>
-              <span className="dam-wh-summary-cwd">{sessionLabel(row)}</span>
-              <span className="dam-wh-summary-meta">{summaryRunning === row.id ? '总结中…' : `${relativeActivity(row.lastActivityAt)} · ${row.lines} 行未固化`}</span>
-            </button>)}
-            {summaryNote && <p className="dam-wh-note" role="status">{summaryNote}</p>}
-          </div>
-        </details>}
+        {renderSummaryMenu()}
         {features.merge && <button className="dam-wh-btn" disabled={busy} onClick={() => {
           if (mergeRows) { setMergeRows(null); setMergePick([]); setAutoMerge(null); setMergeNote(''); return }
           void act(async () => {
@@ -1007,7 +1070,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
             {type && <button className="dam-wh-btn" disabled={busy} onClick={() => { setType(''); setOffset(0) }}>清除筛选</button>}
           </div>
         </details>
-        {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
+        {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcReturnToGraph(false); setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
       </div>}
       {mergeRows && !graphPick && <section aria-label="重复与合并" className="dam-wh-merge">
         <h2>重复与合并（{mergeRows.length} 组）</h2>
@@ -1126,7 +1189,13 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
           <p>当前范围最近快照：{data.storage.lastBackup ?? '尚无'}。索引预算：{data.maxBytes} UTF-8 字节。</p>
           <p>审计保留：{data.audit.retentionDays} 天 / {data.audit.maxBytes} 字节；待写：{data.audit.pending}；本进程丢失：{data.audit.dropped}。</p>
           <p>宿主调度：{data.schedule?.available ? '已连接（任务提醒走原生“自动化任务”）' : '不可用：memory_remind 会明确报错'}。</p>
-          <p>自动总结：{data.consolidation?.enabled ? `已开启，${idleCadenceLabel(data.consolidation.idleMinutes)}${data.consolidation.runs > 0 ? `；最近一次 ${data.consolidation.lastAt ? new Date(data.consolidation.lastAt).toLocaleString() : '—'}：写入 ${data.consolidation.lastCreated + data.consolidation.lastUpdated} 条候选，跳过 ${data.consolidation.lastSkipped} 条（累计写入 ${data.consolidation.totals?.written ?? 0}）` : ''}。` : '未开启（config `autoSummarize`）。'}</p>
+          <p>会话总结（手动与自动）：{data.consolidation?.enabled ? `自动已开启，${idleCadenceLabel(data.consolidation.idleMinutes)}${data.consolidation.runs > 0 ? `；最近一次 ${data.consolidation.lastAt ? new Date(data.consolidation.lastAt).toLocaleString() : '—'}${triggerLabel(data.consolidation.lastTrigger) ? `（${triggerLabel(data.consolidation.lastTrigger)}）` : ''}：${consolidationOutcomeLabel(data.consolidation.lastOutcome, data.consolidation.lastReason)}，写入 ${data.consolidation.lastCreated + data.consolidation.lastUpdated + (data.consolidation.lastSuperseded ?? 0)} 条候选，跳过 ${data.consolidation.lastSkipped} 条${data.consolidation.lastMaxTokens ? `，上限 ${data.consolidation.lastMaxTokens}` : ''}（累计写入 ${data.consolidation.totals?.written ?? 0}）` : ''}。` : '自动未开启（config `autoSummarize`）。'}</p>
+          {data.consolidation?.recentRuns && data.consolidation.recentRuns.length > 0 && <details className="dam-wh-consolidation-runs"><summary>最近总结运行记录（{data.consolidation.recentRuns.length} 条）</summary>
+            <p className="dam-wh-note">仅本地保存摘要计数，不含对话原文；自动保留 {data.consolidation.retentionDays ?? 30} 天、最多 50 条。</p>
+            <ul>{data.consolidation.recentRuns.map((item, idx) => <li key={`${item.at}:${idx}`}>
+              {new Date(item.at).toLocaleString()}{triggerLabel(item.trigger) ? ` · ${triggerLabel(item.trigger)}` : ''} · {consolidationOutcomeLabel(item.outcome, item.reason)} · 写入 {item.created + item.updated + item.superseded} / 跳过 {item.skipped}{item.maxTokens ? ` · 上限 ${item.maxTokens}` : ''}
+            </li>)}</ul>
+          </details>}
           {backupInfo && <p>自动备份：{backupInfo.enabled ? `每 ${backupInfo.intervalHours} 小时，保留 ${backupInfo.keep} 份` : '未开启'}{backupInfo.last ? `；最近 ${new Date(backupInfo.last.createdAt).toLocaleString()}（${backupInfo.last.files} 个文件）` : '；尚无备份'}</p>}
           <div className="dam-wh-toolbar"><button className="dam-wh-btn" disabled={busy || !features.autoBackup} onClick={() => { void act(async () => { const result = await request('backup.now', {}, 'POST') as { files: number }; setBackupNote(`已备份 ${result.files} 个文件`) }) }}>立即备份</button>{backupNote && <span className="dam-wh-note">{backupNote}</span>}</div>
         </>}

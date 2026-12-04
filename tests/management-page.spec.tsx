@@ -3,6 +3,7 @@ import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryPage, type MemoryPageProps } from '../src/client/ManagementPage.tsx'
+import { PANEL_CSS } from '../src/client/index.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { fitGraphZoom, projectPoint, relaxGraph, rotatePoint, seedGraph } from '../src/client/graph.ts'
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -650,6 +651,25 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     expect(request.mock.calls.some(([name]) => name === 'memory.write')).toBe(false)
   })
 
+  it('returns new drafts and the arc to the page where they were opened', async () => {
+    await setup(undefined, [], zh, true)
+    await click('新建')
+    await click('取消')
+    expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+    await click('人物弧光')
+    expect(container.querySelector('[aria-label="人物弧光"]')).not.toBeNull()
+    await click('返回')
+    expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+    await click('查看完整记忆')
+    await click('新建')
+    await click('取消')
+    expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+    await click('人物弧光')
+    await click('返回')
+    expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+    expect(container.textContent).toContain('Alpha')
+  })
+
   it('closes the filter and a fresh draft with Escape', async () => {
     await setup()
     const details = Array.from(container.querySelectorAll<HTMLDetailsElement>('details.dam-wh-filter')).find(item => item.querySelector('summary')?.textContent?.startsWith('筛选'))!
@@ -735,6 +755,20 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     root = createRoot(container)
     await setup(undefined, [], zh, true)
     expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+  })
+  it('refreshes the open graph and Character Arc while rotating the refresh icon once', async () => {
+    const request = await setup(undefined, [], zh, true)
+    const calls = (name: string) => request.mock.calls.filter(call => call[0] === name).length
+    expect(calls('relatedness.graphAll')).toBe(1)
+    const oldIcon = button('刷新').querySelector('span')
+    await click('刷新')
+    expect(calls('relatedness.graphAll')).toBe(2)
+    expect(button('刷新').querySelector('span')).not.toBe(oldIcon)
+    expect(button('刷新').querySelector('.dam-wh-refresh-turn')).not.toBeNull()
+    await click('人物弧光')
+    expect(calls('arc.view')).toBe(1)
+    await click('刷新')
+    expect(calls('arc.view')).toBe(2)
   })
   it('keeps graph actions compact and puts the full-list actions in one ordered toolbar', async () => {
     const request = await setup()
@@ -985,7 +1019,7 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ query: 'kaoyan-plan' }))
     await click('返回完整记忆')
     await click('人物弧光')
-    await click('返回列表')
+    await click('返回')
     expect(container.querySelector('[aria-label="人物弧光"]')).toBeNull()
   })
   it('shows a manually generated narrative with a link back to its source memory', async () => {
@@ -1024,7 +1058,22 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     await click('存储')
     const drawer = container.querySelector('[role="dialog"][aria-label="存储"]')
     expect(drawer?.textContent).not.toContain('功能档')
-    expect(drawer?.textContent).toContain('自动总结：已开启，闲置一小时触发一次')
+    expect(drawer?.textContent).toContain('会话总结（手动与自动）：自动已开启，闲置一小时触发一次')
+    expect(drawer?.textContent).toContain('已写入记忆')
+  })
+  it('shows why a completed summary produced no memory', async () => {
+    const request = await setup()
+    const original = request.getMockImplementation()!
+    request.mockImplementation(async (name, data, method) => {
+      const result = await original(name, data, method)
+      return name === 'groups.all' ? { ...(result as object), consolidation: { ...listing.consolidation, lastOutcome: 'nothing-written', lastCreated: 0, lastUpdated: 0, lastSkipped: 0 } } : result
+    })
+    await click('刷新')
+    const settings = container.querySelector('details.dam-wh-settings > summary') as HTMLElement
+    await act(async () => { settings.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    await click('存储')
+    const drawer = container.querySelector('[role="dialog"][aria-label="存储"]')
+    expect(drawer?.textContent).toContain('未产生可保存的新记忆，写入 0 条候选')
   })
   it('closes toolbar popovers on outside click and keeps only one open', async () => {
     const request = await setup()
@@ -1069,9 +1118,10 @@ describe('header, filters and side drawer (v0.8.2)', () => {
 
   it('summarizes a recent session from the toolbar popover', async () => {
     const request = await setup()
+    let written = 1
     request.mockImplementation(async (name: string) => {
       if (name === 'consolidation.sessions') return { sessions: [{ id: 's1', cwd: 'C:\\Users\\x\\project', title: '帮我记住周三体检', lastActivityAt: Date.now() - 120_000, lines: 3 }] }
-      if (name === 'consolidation.run') return { ok: true }
+      if (name === 'consolidation.run') return { ok: true, written }
       return listing
     })
     await click('刷新')
@@ -1091,7 +1141,77 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     expect(request.mock.calls.filter(call => call[0] === 'consolidation.sessions').length).toBe(callsBeforeRefresh + 1)
     await act(async () => { row.click() })
     expect(request).toHaveBeenCalledWith('consolidation.run', { sessionId: 's1' }, 'POST')
-    expect(container.textContent).toContain('已写入，可在列表里查看。')
+    expect(container.textContent).toContain('已写入 1 条记忆，可在列表里查看。')
+    written = 0
+    await act(async () => { (container.querySelector('button.dam-wh-summary-row') as HTMLButtonElement).click() })
+    expect(container.textContent).toContain('总结完成，没有新增记忆')
+  })
+
+  it('shows last truncation hint on a retained session row, classifies zero-write outcomes, and renders persisted run history in storage drawer', async () => {
+    const request = await setup()
+    let runReply: Record<string, unknown> = { ok: false, reason: 'truncated' }
+    request.mockImplementation(async (name: string) => {
+      if (name === 'consolidation.sessions') {
+        return {
+          sessions: [{
+            id: 's-trunc',
+            cwd: 'C:\\Users\\x\\project',
+            title: '长对话重试测试',
+            lastActivityAt: Date.now() - 60_000,
+            lines: 30,
+            lastFailure: { outcome: 'truncated', at: Date.now() - 30_000, maxTokens: 2048, written: 0 },
+          }],
+        }
+      }
+      if (name === 'consolidation.run') return runReply
+      if (name === 'groups.all') {
+        return {
+          ...listing,
+          consolidation: {
+            ...listing.consolidation,
+            lastOutcome: 'truncated',
+            lastTrigger: 'manual',
+            lastMaxTokens: 2048,
+            lastCreated: 0,
+            lastUpdated: 0,
+            lastSkipped: 0,
+            retentionDays: 30,
+            recentRuns: [
+              { at: 1794000000000, trigger: 'manual', outcome: 'truncated', maxTokens: 2048, created: 0, updated: 0, superseded: 0, skipped: 0 },
+            ],
+          },
+        }
+      }
+      return listing
+    })
+    await click('刷新')
+    const summary = Array.from(container.querySelectorAll('summary')).find(item => item.textContent === '总结') as HTMLElement
+    await act(async () => { summary.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    const row = container.querySelector('button.dam-wh-summary-row') as HTMLButtonElement
+    expect(row.textContent).toContain('本会话上次因输出截断，0 条写入（上限 2048），可调整后重试')
+
+    await act(async () => { row.click() })
+    expect(container.textContent).toContain('输出被截断，这次没有写入（0 条写入）')
+
+    runReply = { ok: true, written: 0, reason: 'empty', skipDetail: { empty: true } }
+    await act(async () => { (container.querySelector('button.dam-wh-summary-row') as HTMLButtonElement).click() })
+    expect(container.textContent).toContain('模型返回空结果')
+
+    runReply = { ok: false, reason: 'partial-write-failed', written: 1 }
+    await act(async () => { (container.querySelector('button.dam-wh-summary-row') as HTMLButtonElement).click() })
+    expect(container.textContent).toContain('部分写入后中断（已写入 1 条）')
+
+    const settings = container.querySelector('details.dam-wh-settings > summary') as HTMLElement
+    await act(async () => { settings.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    await click('存储')
+    const drawer = container.querySelector('[role="dialog"][aria-label="存储"]')!
+    expect(drawer.textContent).toContain('最近总结运行记录（1 条）')
+    expect(drawer.textContent).toContain('不含对话原文；自动保留 30 天')
+  })
+
+  it('uses symmetric standard horizontal padding for the search input without dead icon inset', () => {
+    expect(PANEL_CSS).toContain('.dam-wh-search input{')
+    expect(PANEL_CSS).toMatch(/\.dam-wh-search input\{[^}]*padding:7px 10px;/)
   })
 })
 

@@ -49,7 +49,7 @@ describe('single full service', () => {
   it('lists and runs manual summaries when the host provides them', async () => {
     const run = vi.fn(async (sessionId: string) => sessionId === 'missing'
       ? { ok: false as const, reason: 'unknown-session' as const }
-      : { ok: true as const })
+      : { ok: true as const, written: 1 })
     const sessions = [{ id: 's1', cwd: root, lastActivityAt: 1_700_000_000_000, lines: 4 }]
     mount({ consolidationSessions: limit => sessions.slice(0, limit), consolidationRun: run })
     expect((await call('consolidation.sessions', { limit: 3 }, 'GET')).data).toEqual({ sessions })

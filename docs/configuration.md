@@ -14,8 +14,8 @@
 | notifyDone | true；长轮次结束后用小鲸鱼气泡提示“这一轮跑完了”，没装小鲸鱼时静默 |
 | notifyDoneMinSeconds | 60；10–3600 整数，只有运行时长达到该秒数的轮次才提示 |
 | autoSummarize | true（rc.19 起；显式 false 仍关闭） |
-| autoSummarizeMaxMemories | 5 |
-| autoSummarizeMaxTokens | 2048（输出限制，不是总成本） |
+| autoSummarizeMaxMemories | 5；1–20 安全整数，长会话分段时每段限 1–2 项，总写入仍受此值约束 |
+| autoSummarizeMaxTokens | 4096（v1.1.1-rc.3 起默认从 2048 提升至 4096；256–32768 安全整数，输出限制，不是总成本） |
 | autoSummarizeMinTurns | 2；0–40 整数，0 关闭“最少 USER 轮数”门槛 |
 | autoSummarizeMinChars | 600；0–24000 整数，0 关闭“转写最小字符数”门槛 |
 | autoSummarizeDedupe | true；同 type+scope 且正文或描述归一后相同的新候选不重复落盘 |
@@ -61,3 +61,9 @@ v0.2.0 起，会话结束固化会先过 `autoSummarizeMinTurns` 与 `autoSummar
 ## 双层记忆（rc.18）
 
 自动/手动会话总结在一次模型请求中生成项目详情和 userSummary（最多 160 字符）。四种类型均适用。有效概括自动写入用户级；enableUserScope=false 禁止生成和注入该层。rc.19 起 autoSummarize 默认 true，自动路径需满足轮数和字符门槛；手动总结沿用面板入口。autoSummarizeMaxMemories 限制主记录数，每条合格项目记录最多附带一条概括；不额外调用模型，但输出 token 可能略增加。两层共享 maxBytes。无效/缺失概括或写入失败保留项目详情并记录日志，不复制详情兜底。旧记忆不自动回填；面板编辑/导入/归档不自动改写另一层。详见 README 的使用例子。
+
+## 会话总结截断保护与诊断持久化（v1.1.1-rc.3）
+
+- **已尝试与已处理分离**：遇到 `max-tokens` 截断、`parse-error`、`llm-error` 或逐项写入中途错误时，不推进该会话的已处理游标，保留待处理内容供手动重试；同时按“待处理转写单向指纹 + 输出上限 + 模型路由”记录失败状态，相同条件下自动触发（闲置／会话结束）不再反复调用模型，待会话有新对话、调整配置／切换模型或用户主动点击“总结”后放行重试。
+- **长会话分段与滑动偏移**：超过 12 行或 6,000 字符的会话按消息边界自动分段（最多 4 段，每段限 1–2 项候选）；任一段失败立即中止且 0 写入。40 行 / 24,000 字滑动缓冲维护单调绝对偏移，新消息挤掉旧行后不会漂移或丢失。
+- **持久化诊断与清理**：在已初始化的记忆根目录写入 `.wh-consolidation-runs.json`（不保存对话原文、完整模型输出、原始会话 ID 或凭据），自动保留 30 天、最多 50 条运行记录与 50 个会话进度。如需手工清空，可直接删除 `.wh-consolidation-runs.json`，不影响任何 `.md` 记忆文件。

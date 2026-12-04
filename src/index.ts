@@ -94,7 +94,7 @@ export const Config = z.object({
   enableUserScope: z.boolean().default(true),
   autoSummarize: z.boolean().default(true),
   autoSummarizeMaxMemories: z.number().default(5),
-  autoSummarizeMaxTokens: z.number().default(2048),
+  autoSummarizeMaxTokens: z.number().default(4096),
   autoSummarizeMinTurns: z.number().default(2),
   autoSummarizeMinChars: z.number().default(600),
   autoSummarizeDedupe: z.boolean().default(true),
@@ -125,7 +125,13 @@ export function normalizeConfig(input: ConfigInput): Config {
   for (const [key, value, min, max] of [['auditMaxBytes', input.auditMaxBytes ?? 1048576, 4096, 4194304], ['auditRetentionDays', input.auditRetentionDays ?? 7, 1, 365]] as const) {
     if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error('Invalid ' + key)
   }
-  for (const [key, value, min, max] of [['autoSummarizeMinTurns', input.autoSummarizeMinTurns ?? 2, 0, 40], ['autoSummarizeMinChars', input.autoSummarizeMinChars ?? 600, 0, 24000], ['autoSummarizeIdleMinutes', input.autoSummarizeIdleMinutes ?? 60, 0, 1440]] as const) {
+  for (const [key, value, min, max] of [
+    ['autoSummarizeMaxMemories', input.autoSummarizeMaxMemories ?? 5, 1, 20],
+    ['autoSummarizeMaxTokens', input.autoSummarizeMaxTokens ?? 4096, 256, 32768],
+    ['autoSummarizeMinTurns', input.autoSummarizeMinTurns ?? 2, 0, 40],
+    ['autoSummarizeMinChars', input.autoSummarizeMinChars ?? 600, 0, 24000],
+    ['autoSummarizeIdleMinutes', input.autoSummarizeIdleMinutes ?? 60, 0, 1440],
+  ] as const) {
     if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error('Invalid ' + key)
   }
   for (const [key, value, min, max] of [['autoBackupIntervalHours', input.autoBackupIntervalHours ?? 24, 1, 720], ['autoBackupKeep', input.autoBackupKeep ?? 5, 1, 50]] as const) {
@@ -335,6 +341,7 @@ export function apply(ctx: Context, input: ConfigInput): void {
   autoSummarizeIdleMinutes: config.autoSummarizeIdleMinutes,
     enableUserScope: config.enableUserScope,
     minImportance: config.minImportance,
+    persistenceRoot: rootDir,
     onConsolidated: () => scheduleAutoMerge(2_000),
   })
   scheduleAutoMerge(20_000)

@@ -34,8 +34,16 @@ import { normalizeName, asMemoryType, DEFAULT_IMPORTANCE } from './store.ts'
 import { decideConsolidationAction, detectContradictions, words } from './matching.ts'
 import { isGenericName } from './quality.ts'
 import { ensureTopicForText } from './topics.ts'
-import { ConsolidationStats, type ConsolidationSnapshot } from './consolidation-stats.ts'
-import { collectInstructionDigest } from './instructions.ts'
+import {
+  ConsolidationStats,
+  consolidationSessionKey,
+  type ConsolidationSnapshot,
+  type ConsolidationTrigger,
+  type SessionFailureOutcome,
+  type SkipBreakdown,
+} from './consolidation-stats.ts'
+import { collectInstructionDigest, INSTRUCTION_DIGEST_MAX_CHARS } from './instructions.ts'
+import { sha256 } from './storage-safety.ts'
 import type { MemoryEvidence, MemoryRecord, MemoryScope, MemoryStatus, MemoryType } from './types.ts'
 
 // dsh-subagent 在 AgentOptions 上声明的字段(此处同样声明合并,不引入对
@@ -78,6 +86,8 @@ export interface ConsolidationOptions {
   onConsolidated?: () => void
   /** #17 候选有效分(importance ?? DEFAULT_IMPORTANCE[type])低于此值丢弃;0 禁用。 */
   minImportance: number
+  /** v1.1.1-rc.3:记忆根目录(可选);传入时把运行诊断与会话进度持久化到 `.wh-consolidation-runs.json`。 */
+  persistenceRoot?: string
 }
 
 /** 一条固化候选(LLM 输出的一个元素,sanitize 前)。 */
@@ -132,14 +142,36 @@ export function captureText(kind: 'user' | 'assistant', message: { content: unkn
   return text.length > cap ? `${text.slice(0, cap)}…` : text
 }
 
-/** 追加一行到缓冲并执行容量控制(丢最旧)。 */
-export function appendCapped(lines: string[], line: string): string[] {
-  const next = [...lines, line]
+/** 滑动缓冲状态：记录当前保留行以及窗口起点在全量捕获流中的 0-based 绝对行号。 */
+export interface CappedTranscriptState {
+  lines: string[]
+  baseOffset: number
+}
+
+/** 追加一行到滑动缓冲并推进绝对偏移，确保 40 行/24000 字挤掉旧行后未处理区间不漂移。 */
+export function appendCappedWithOffset(state: CappedTranscriptState, line: string): CappedTranscriptState {
+  const next = [...state.lines, line]
+  let dropped = 0
   while (next.length > MAX_TURNS || next.join('\n').length > MAX_BUFFER_CHARS) {
     if (next.length <= 1) break
     next.shift()
+    dropped += 1
   }
-  return next
+  return { lines: next, baseOffset: state.baseOffset + dropped }
+}
+
+/** 追加一行到缓冲并执行容量控制(丢最旧)。 */
+export function appendCapped(lines: string[], line: string): string[] {
+  return appendCappedWithOffset({ lines, baseOffset: 0 }, line).lines
+}
+
+/** 计算待处理转写片段的单向内容指纹（用于失败去重与防重复计费，不保存原文）。 */
+export function transcriptFingerprint(lines: readonly string[]): string {
+  return sha256(lines.join('\n\n')).slice(0, 24)
+}
+
+function lineAnchorHash(line: string): string {
+  return sha256(line).slice(0, 16)
 }
 
 /** 从 LLM 输出文本中提取 JSON 数组(容错:截取首个 [ 到最后一个 ]);失败返回 null。 */
@@ -288,12 +320,62 @@ export interface ConsolidationTally {
   /** v0.6.0 价值门槛:通用名(notes/todo/misc 等)不可检索,直接丢弃。 */
   lowQuality: string[]
   invalid: number
+  /** v1.1.1-rc.3:候选缺少逐字证据或证据未在转写中核验通过的条数（只做诊断，不改变宽松保留策略）。 */
+  missingEvidence: number
+  /** v1.1.1-rc.3:逐项写入中途发生存储错误时记录失败项，已成功落盘的条目仍保留在 created/updated/superseded 中。 */
+  writeErrors: Array<{ name: string; error: string }>
   summaries: Array<{ name: string; result: SummaryResult }>
+}
+
+export type ZeroWriteReason =
+  | 'empty'
+  | 'all-duplicate'
+  | 'low-quality'
+  | 'low-importance'
+  | 'chitchat'
+  | 'invalid-candidates'
+  | 'filtered'
+
+/** 生成不含正文的跳过细分计数，供运行诊断和面板文案展示。 */
+export function buildSkipBreakdown(candidatesCount: number, tally: ConsolidationTally): SkipBreakdown | undefined {
+  const out: SkipBreakdown = {}
+  if (candidatesCount === 0) out.empty = true
+  if (tally.duplicate.length > 0) out.duplicate = tally.duplicate.length
+  if (tally.lowImportance.length > 0) out.lowImportance = tally.lowImportance.length
+  if (tally.lowQuality.length > 0) out.lowQuality = tally.lowQuality.length
+  if (tally.chitchat.length > 0) out.chitchat = tally.chitchat.length
+  if (tally.invalid > 0) out.invalid = tally.invalid
+  if (tally.missingEvidence > 0) out.missingEvidence = tally.missingEvidence
+  if (tally.writeErrors.length > 0) out.writeErrors = tally.writeErrors.length
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/** 区分成功执行但 0 写入的具体原因，不再笼统报告“已总结”。 */
+export function classifyZeroWriteReason(candidatesCount: number, tally: ConsolidationTally): ZeroWriteReason {
+  if (candidatesCount === 0) return 'empty'
+  const buckets = [
+    tally.duplicate.length > 0 ? 'all-duplicate' : null,
+    tally.lowQuality.length > 0 ? 'low-quality' : null,
+    tally.lowImportance.length > 0 ? 'low-importance' : null,
+    tally.chitchat.length > 0 ? 'chitchat' : null,
+    tally.invalid > 0 ? 'invalid-candidates' : null,
+  ].filter((item): item is Exclude<ZeroWriteReason, 'empty' | 'filtered'> => item !== null)
+  return buckets.length === 1 ? buckets[0]! : 'filtered'
+}
+
+/** 判断更新候选与已有目标是否内容实质一致（用于重试与跨段去重的幂等跳过）。 */
+function isIdenticalToExisting(candidate: SanitizedCandidate, target: MemoryRecord): boolean {
+  if (target.type !== candidate.type || target.scope !== candidate.scope) return false
+  if (normalizeForCompare(target.body) !== normalizeForCompare(candidate.body)) return false
+  if (normalizeForCompare(target.description) !== normalizeForCompare(candidate.description)) return false
+  if (candidate.title !== undefined && candidate.title !== (target.title ?? '')) return false
+  return true
 }
 
 /**
  * 把一批已解析的候选应用到 store。保留原有“更新替换/矛盾取代/价值门槛/闲聊抑制”
- * 语义,v0.2.0 增加 create 前的同内容去重;抽成独立函数以便评估语料直接驱动。
+ * 语义,v0.2.0 增加 create 前的同内容去重,v1.1.1-rc.3 增加 update 同内容幂等跳过与
+ * 逐项写入中途失败保护;抽成独立函数以便评估语料直接驱动。
  */
 export async function applyConsolidationCandidates(args: {
   store: MemoryStore
@@ -304,7 +386,18 @@ export async function applyConsolidationCandidates(args: {
   transcript: string
 }): Promise<ConsolidationTally> {
   const tally: ConsolidationTally = {
-    written: 0, created: [], updated: [], superseded: [], duplicate: [], chitchat: [], lowImportance: [], lowQuality: [], invalid: 0, summaries: [],
+    written: 0,
+    created: [],
+    updated: [],
+    superseded: [],
+    duplicate: [],
+    chitchat: [],
+    lowImportance: [],
+    lowQuality: [],
+    invalid: 0,
+    missingEvidence: 0,
+    writeErrors: [],
+    summaries: [],
   }
   const summarize = async (name: string, raw: RawCandidate): Promise<void> => {
     const source = await args.store.read(name, 'project', args.cwd)
@@ -319,6 +412,9 @@ export async function applyConsolidationCandidates(args: {
     if (candidate === null) {
       tally.invalid += 1
       continue
+    }
+    if (candidate.evidence === undefined) {
+      tally.missingEvidence += 1
     }
     const existingAll = (await args.store.listAll(args.cwd)).filter(record => record.scope === candidate.scope)
     // 同一性判定(0.7.0):name 锚定/精确同名/描述复述 → 更新;无匹配 → 新建。
@@ -350,6 +446,12 @@ export async function applyConsolidationCandidates(args: {
       }
     }
     if (decision.action === 'update') {
+      // 重试幂等保护：已存在同名/同锚点记录且内容完全一致时视为重复，避免重复落盘与双份计数。
+      if (args.options.autoSummarizeDedupe && isIdenticalToExisting(candidate, decision.target)) {
+        tally.duplicate.push(candidate.name)
+        if (candidate.scope === 'project') await summarize(decision.target.name, raw)
+        continue
+      }
       // #19 矛盾检测(演化谱系):强信号命中 → 新记忆先落盘(带 supersedes 指针),
       // 旧记忆转 superseded(带 supersededBy 回链);次序不可反。
       const contradictions = detectContradictions(candidate, decision.target)
@@ -362,7 +464,12 @@ export async function applyConsolidationCandidates(args: {
           attempt += 1
           newName = `${baseName}-v${String(attempt)}`
         }
-        await args.store.write({ ...candidate, name: newName, supersedes: decision.target.name, topic: await topicOf(candidate) }, candidate.scope, args.cwd)
+        try {
+          await args.store.write({ ...candidate, name: newName, supersedes: decision.target.name, topic: await topicOf(candidate) }, candidate.scope, args.cwd)
+        } catch (error) {
+          tally.writeErrors.push({ name: newName, error: String(error) })
+          break
+        }
         try {
           const old = await args.store.read(decision.target.name, decision.target.scope, args.cwd)
           if (old !== null) {
@@ -387,25 +494,158 @@ export async function applyConsolidationCandidates(args: {
         continue
       }
       // update 分支不传 status/evidence:由 store.write 单点判定状态继承/降级。
-      await args.store.write({
-        name: decision.target.name,
-        title: candidate.title ?? undefined,
-        description: candidate.description,
-        type: candidate.type,
-        body: candidate.body,
-        ...(candidate.importance !== undefined ? { importance: candidate.importance } : {}),
-      }, decision.target.scope, args.cwd)
+      try {
+        await args.store.write({
+          name: decision.target.name,
+          title: candidate.title ?? undefined,
+          description: candidate.description,
+          type: candidate.type,
+          body: candidate.body,
+          ...(candidate.importance !== undefined ? { importance: candidate.importance } : {}),
+        }, decision.target.scope, args.cwd)
+      } catch (error) {
+        tally.writeErrors.push({ name: decision.target.name, error: String(error) })
+        break
+      }
       if (candidate.scope === 'project') await summarize(decision.target.name, raw)
       tally.updated.push(decision.target.name)
       tally.written += 1
       continue
     }
-    await args.store.write({ ...candidate, topic: await topicOf(candidate) }, candidate.scope, args.cwd)
+    try {
+      await args.store.write({ ...candidate, topic: await topicOf(candidate) }, candidate.scope, args.cwd)
+    } catch (error) {
+      tally.writeErrors.push({ name: candidate.name, error: String(error) })
+      break
+    }
     if (candidate.scope === 'project') await summarize(candidate.name, raw)
     tally.created.push(candidate.name)
     tally.written += 1
   }
   return tally
+}
+
+export interface TranscriptChunk {
+  lines: string[]
+  maxMemories: number
+}
+
+export const DEFAULT_CHUNK_MAX_LINES = 12
+export const DEFAULT_CHUNK_MAX_CHARS = 6000
+export const MAX_CONSOLIDATION_CHUNKS = 4
+
+const MAX_EXISTING_NAMES_IN_PROMPT = 120
+const MAX_EXISTING_NAMES_CHARS = 2000
+
+/**
+ * 将长会话按消息边界分段，限制每段的输入大小与候选数（多段模式下每段 1–2 项）及最大段数，
+ * 既避免单次响应撑爆 max_tokens，又把额外模型调用次数严格封顶在费用上限内。
+ */
+export function planTranscriptChunks(
+  lines: readonly string[],
+  opts: {
+    maxMemories: number
+    maxTokens: number
+    maxChunkLines?: number
+    maxChunkChars?: number
+    maxChunks?: number
+  },
+): TranscriptChunk[] {
+  if (lines.length === 0) return []
+  const maxMemories = Math.max(1, opts.maxMemories)
+  const maxChunkLines = Math.max(2, opts.maxChunkLines ?? DEFAULT_CHUNK_MAX_LINES)
+  const maxChunkChars = Math.max(1000, opts.maxChunkChars ?? DEFAULT_CHUNK_MAX_CHARS)
+  const maxChunks = Math.max(1, opts.maxChunks ?? MAX_CONSOLIDATION_CHUNKS)
+  const totalChars = lines.join('\n\n').length
+  if (lines.length <= maxChunkLines && totalChars <= maxChunkChars) {
+    return [{ lines: [...lines], maxMemories }]
+  }
+
+  // 严格按消息边界切分，优先让一条 USER 与紧随的 ASSISTANT 留在同一段，保证证据上下文完整。
+  const groups: string[][] = []
+  for (let i = 0; i < lines.length; i += 1) {
+    const current = lines[i]!
+    const next = lines[i + 1]
+    if (current.startsWith('USER: ') && next !== undefined && next.startsWith('ASSISTANT: ')) {
+      groups.push([current, next])
+      i += 1
+    } else {
+      groups.push([current])
+    }
+  }
+
+  const rawChunks: string[][] = []
+  let currentChunk: string[] = []
+  let currentChars = 0
+  for (const group of groups) {
+    const groupChars = group.join('\n\n').length
+    const addedChars = currentChunk.length === 0 ? groupChars : groupChars + 2
+    const exceedsLines = currentChunk.length > 0 && currentChunk.length + group.length > maxChunkLines
+    const exceedsChars = currentChunk.length > 0 && currentChars + addedChars > maxChunkChars
+    if ((exceedsLines || exceedsChars) && rawChunks.length < maxChunks - 1) {
+      rawChunks.push(currentChunk)
+      currentChunk = [...group]
+      currentChars = groupChars
+    } else {
+      currentChunk.push(...group)
+      currentChars += addedChars
+    }
+  }
+  if (currentChunk.length > 0) rawChunks.push(currentChunk)
+
+  if (rawChunks.length <= 1) {
+    return [{ lines: rawChunks[0] ?? [...lines], maxMemories }]
+  }
+  // 多段模式下每段最多提取 1–2 项，把单次 JSON 输出体积牢牢控制在安全预算内。
+  const perChunkCap = Math.min(2, maxMemories)
+  return rawChunks.map(chunkLines => ({ lines: chunkLines, maxMemories: perChunkCap }))
+}
+
+/** 合并并去重各分段产出的原始候选（按归一化名称与正文/描述去重，高重要度优先）。 */
+export function mergeChunkCandidates(batches: ReadonlyArray<readonly RawCandidate[]>): RawCandidate[] {
+  const merged: RawCandidate[] = []
+  const byName = new Map<string, number>()
+  const byContent = new Set<string>()
+  const scoreOf = (raw: RawCandidate): number => {
+    const imp = typeof raw.importance === 'number' && Number.isFinite(raw.importance) ? raw.importance : 5
+    const hasEvidence = typeof raw.evidence === 'string' && raw.evidence.trim().length > 0 ? 0.5 : 0
+    return imp + hasEvidence
+  }
+  for (const batch of batches) {
+    for (const raw of batch) {
+      let normName: string | null = null
+      try { normName = normalizeName(String(raw.name ?? '')) } catch { normName = null }
+      const bodyKey = typeof raw.body === 'string' && raw.body.trim().length > 0 ? normalizeForCompare(raw.body) : ''
+      const descKey = typeof raw.description === 'string' && raw.description.trim().length > 0 ? normalizeForCompare(raw.description) : ''
+      const contentKey = bodyKey || descKey ? `${String(raw.type ?? 'reference')}:${bodyKey || descKey}` : ''
+      if (normName !== null && byName.has(normName)) {
+        const idx = byName.get(normName)!
+        if (scoreOf(raw) > scoreOf(merged[idx]!)) merged[idx] = raw
+        continue
+      }
+      if (contentKey.length > 0 && byContent.has(contentKey)) continue
+      const idx = merged.length
+      merged.push(raw)
+      if (normName !== null) byName.set(normName, idx)
+      if (contentKey.length > 0) byContent.add(contentKey)
+    }
+  }
+  return merged
+}
+
+function formatExistingNamesForPrompt(existingNames: readonly string[]): string {
+  if (existingNames.length === 0) return '(none)'
+  const kept: string[] = []
+  let chars = 0
+  for (const name of existingNames) {
+    if (kept.length >= MAX_EXISTING_NAMES_IN_PROMPT) break
+    const delta = kept.length === 0 ? name.length : name.length + 2
+    if (kept.length > 0 && chars + delta > MAX_EXISTING_NAMES_CHARS) break
+    kept.push(name)
+    chars += delta
+  }
+  const omitted = existingNames.length - kept.length
+  return omitted > 0 ? `${kept.join(', ')}, ... (+${omitted} more)` : kept.join(', ')
 }
 
 /**
@@ -416,14 +656,19 @@ export async function applyConsolidationCandidates(args: {
  * 人写稳定约束→AGENTS.md,模型动态事实→记忆,同一事实只落一处)。
  */
 export function buildConsolidationPrompt(existingNames: string[], transcript: string, maxMemories: number, instructionsDigest?: string): string {
-  const known = existingNames.length > 0 ? existingNames.join(', ') : '(none)'
-  const instructions = instructionsDigest !== undefined && instructionsDigest.trim().length > 0
+  const known = formatExistingNamesForPrompt(existingNames)
+  const boundedDigest = instructionsDigest !== undefined && instructionsDigest.trim().length > 0
+    ? (instructionsDigest.length > INSTRUCTION_DIGEST_MAX_CHARS
+        ? `${instructionsDigest.slice(0, INSTRUCTION_DIGEST_MAX_CHARS - 1)}…`
+        : instructionsDigest)
+    : undefined
+  const instructions = boundedDigest !== undefined
     ? `The workspace instruction files below are ALREADY injected into every session of this
 user. NEVER persist anything they record — that would duplicate a constraint the user
 maintains by hand in AGENTS.md/CLAUDE.md:
 
 <workspace-instructions>
-${instructionsDigest}
+${boundedDigest}
 </workspace-instructions>
 
 `
@@ -443,6 +688,7 @@ ${instructions}- Persist: who the user is (role, expertise, durable preferences)
   existing name — reusing the name replaces the old version; a new name
   creates a duplicate.
 - Output AT MOST ${maxMemories} items. If nothing is worth persisting, output [].
+- Keep each body concise and concrete so the full JSON array always finishes cleanly within the token budget.
 - "importance" is 1-10: 8-10 = identity/durable preferences, 5-7 = project facts
   worth keeping, 1-4 = marginal references. Be conservative, not everything is 9.
 
@@ -495,10 +741,20 @@ interface SessionEventLike {
 interface SessionCapture {
   cwd: string | undefined
   lines: string[]
+  /** 本窗口第一行在会话全量捕获流中的 0-based 绝对行号（随滑动丢弃递增）。 */
+  baseOffset: number
   /** 最近一次捕获到对话内容的时间(面板“最近活跃会话”排序用)。 */
   lastAt: number
   /** 该会话的请求头来源(provider/model 的进程内兜底,见 resolveRoute)。 */
   session?: SessionRef
+}
+
+/** 面板候选会话上展示的最近失败摘要（不含对话正文）。 */
+export interface ConsolidationSessionFailureInfo {
+  outcome: SessionFailureOutcome
+  at: number
+  maxTokens: number
+  written: number
 }
 
 /** 手动“立即总结”可见的候选会话。 */
@@ -510,12 +766,30 @@ export interface ConsolidationSessionInfo {
   lastActivityAt: number
   /** 尚未固化的行数。 */
   lines: number
+  /** 若本会话当前待处理片段上次总结失败，携带结构化原因供面板提示重试。 */
+  lastFailure?: ConsolidationSessionFailureInfo
 }
 
 /** 一次固化尝试的结果(手动触发需要给面板明确反馈)。 */
 export type ConsolidationRunOutcome =
-  | { ok: true }
-  | { ok: false; reason: 'busy' | 'nothing-new' | 'unknown-session' | 'llm-unavailable' | 'llm-error' | 'aborted' | 'truncated' | 'parse-error' | 'failed' | 'too-short' }
+  | { ok: true; written: number; reason?: ZeroWriteReason; skipDetail?: SkipBreakdown }
+  | {
+      ok: false
+      reason:
+        | 'busy'
+        | 'nothing-new'
+        | 'unknown-session'
+        | 'llm-unavailable'
+        | 'llm-error'
+        | 'aborted'
+        | 'truncated'
+        | 'parse-error'
+        | 'failed'
+        | 'too-short'
+        | 'partial-write-failed'
+        | 'retry-suppressed'
+      written?: number
+    }
 
 /** 面板空状态用的进程内诊断计数(不含对话内容)。 */
 export interface ConsolidationDiagnostics {
@@ -556,7 +830,7 @@ export interface ConsolidationHandle {
 
 export function registerConsolidation(ctx: Context, store: MemoryStore, options: ConsolidationOptions): ConsolidationHandle {
   const captures = new Map<string, SessionCapture>()
-  const stats = new ConsolidationStats()
+  const stats = new ConsolidationStats({ persistenceRoot: options.persistenceRoot })
   // autoSummarize=false 时无固化,但仍保留 USER 捕获(#18 相关性截断的词集源,
   // 与固化开关解耦——注入侧的相关性不应依赖后台总结是否开启)
   const active = new Set<Promise<unknown>>()
@@ -568,8 +842,6 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
   const routes = new Map<string, { provider: string; model: string; cwd?: string }>()
   // 见过的会话引用(可能没有可固化行,例如只有工具事件):请求头是 provider/model 的兜底来源。
   const sessionRefs = new Map<string, SessionRef>()
-  // 已交给模型的缓冲行数:闲置触发先跑过一段,会话结束时只固化新增部分,避免重复候选。
-  const consumed = new Map<string, number>()
   const idleTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const idleMs = Math.max(0, options.autoSummarizeIdleMinutes) * 60_000
   // 同一会话不允许两个固化同时跑(闲置到点与会话结束/手动点击可能撞车)。
@@ -621,22 +893,58 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     }
   }
 
-  const remainingLines = (sessionId: string, cap: SessionCapture): string[] =>
-    cap.lines.slice(consumed.get(sessionId) ?? 0)
+  /** 计算当前会话尚未成功固化的转写行切片（基于单调递增绝对行号与内容锚点校验，免疫滑动窗口漂移）。 */
+  const remainingLines = (sessionId: string, cap: { lines: string[]; baseOffset: number }): string[] => {
+    const totalLines = cap.baseOffset + cap.lines.length
+    const progress = stats.getSessionProgress(sessionId)
+    let processed = progress?.processedOffset ?? 0
+    if (processed > totalLines) {
+      processed = 0
+    } else if (processed > cap.baseOffset && progress?.processedAnchorHash !== undefined) {
+      const anchorIndex = processed - cap.baseOffset - 1
+      const anchorLine = cap.lines[anchorIndex]
+      if (anchorLine === undefined || lineAnchorHash(anchorLine) !== progress.processedAnchorHash) {
+        processed = 0
+      }
+    }
+    const startInWindow = Math.max(0, processed - cap.baseOffset)
+    return cap.lines.slice(startInWindow)
+  }
 
-  // 闲置与会话结束共用的固化主体。sessionId 是 abort/请求归属,provider/model 来自
-  // agent 创建时记录的会话路由(闲置触发时没有 agent 对象可读)。
+  /** 仅在完整解析并成功应用（无写入错误）后推进已处理游标，同时清除该会话的失败标记。 */
+  const markProcessed = (sessionId: string, cap: { lines: string[]; baseOffset: number }): void => {
+    const totalLines = cap.baseOffset + cap.lines.length
+    const lastLine = cap.lines[cap.lines.length - 1]
+    stats.markSessionProcessed(sessionId, totalLines, lastLine !== undefined ? lineAnchorHash(lastLine) : undefined, Date.now())
+  }
+
+  /** 附带给面板的最近失败摘要（仅当当前未处理内容与上次失败内容指纹一致时展示）。 */
+  const matchingFailureInfo = (sessionId: string, pendingLines: readonly string[]): ConsolidationSessionFailureInfo | undefined => {
+    if (pendingLines.length === 0) return undefined
+    const failure = stats.getSessionProgress(sessionId)?.lastFailure
+    if (failure === undefined) return undefined
+    if (failure.fingerprint !== transcriptFingerprint(pendingLines)) return undefined
+    return {
+      outcome: failure.outcome,
+      at: failure.at,
+      maxTokens: failure.maxTokens,
+      written: failure.written,
+    }
+  }
+
+  // 闲置、会话结束与手动触发共用的固化主体。
   const consolidate = async (
     sessionId: SessionId,
     cap: SessionCapture,
     provider: string,
     model: string,
     cwd: string,
+    trigger: ConsolidationTrigger,
   ): Promise<ConsolidationRunOutcome> => {
     if (running.has(sessionId)) return { ok: false, reason: 'busy' }
     running.add(sessionId)
     try {
-      return await consolidateOnce(sessionId, cap, provider, model, cwd)
+      return await consolidateOnce(sessionId, cap, provider, model, cwd, trigger)
     } finally {
       running.delete(sessionId)
     }
@@ -648,105 +956,215 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     provider: string,
     model: string,
     cwd: string,
+    trigger: ConsolidationTrigger,
   ): Promise<ConsolidationRunOutcome> => {
+    const sessionKey = consolidationSessionKey(sessionId)
     // v0.2.0 门槛:短会话/纯问答不值得花一次模型调用;0 表示关闭对应门槛。
     // 按整段缓冲判门槛:闲置触发过早跳过时,会话继续增长后结束仍有机会固化。
     const gate = shouldConsolidate(cap.lines, { minTurns: options.autoSummarizeMinTurns, minChars: options.autoSummarizeMinChars })
     if (!gate.ok) {
       ctx.logger.info(`[dsh-auto-memory-wh] consolidation skipped: ${gate.reason} (turns=${gate.userTurns} chars=${gate.chars})`)
-      stats.record({ at: Date.now(), outcome: 'skipped', reason: gate.reason, created: 0, updated: 0, superseded: 0, skipped: 0 })
+      stats.record({
+        at: Date.now(),
+        trigger,
+        sessionKey,
+        outcome: 'skipped',
+        reason: gate.reason,
+        maxTokens: options.autoSummarizeMaxTokens,
+        created: 0,
+        updated: 0,
+        superseded: 0,
+        skipped: 0,
+      })
       return { ok: false, reason: 'too-short' }
     }
     const lines = remainingLines(sessionId, cap)
-    if (lines.length === 0) return { ok: false, reason: 'nothing-new' } // 这一段已经固化过,不重复调用模型
+    if (lines.length === 0) return { ok: false, reason: 'nothing-new' } // 这一段已经成功固化过,不重复调用模型
     // 机会式获取 llm 服务:autoSummarize 部署(base)必有;无服务的组合(如测试栈)静默跳过
     const llm = ctx.get('llm')
     if (llm === undefined) return { ok: false, reason: 'llm-unavailable' }
-    // 交给模型即视为已消费:同一段话不会在闲置窗口与会话结束各固化一遍。
-    // llm-error 例外(下面提前 return),留给会话结束重试一次。
-    const markConsumed = (): void => { consumed.set(sessionId, cap.lines.length) }
+
+    const fingerprint = transcriptFingerprint(lines)
+    const modelKey = `${provider}/${model}`
+    // 把“已尝试”与“已处理”分开：自动触发在同一待处理内容、同一输出上限、同一模型下最多尝试一次，
+    // 防止闲置定时器每隔一小时反复烧费；新消息、配置/模型变更或用户手动点击重试时立刻放行。
+    if (trigger !== 'manual') {
+      const previousFailure = stats.getSessionProgress(sessionId)?.lastFailure
+      if (
+        previousFailure !== undefined
+        && previousFailure.fingerprint === fingerprint
+        && previousFailure.maxTokens === options.autoSummarizeMaxTokens
+        && previousFailure.modelKey === modelKey
+      ) {
+        ctx.logger.info(`[dsh-auto-memory-wh] auto consolidation suppressed after prior ${previousFailure.outcome} on identical content (maxTokens=${options.autoSummarizeMaxTokens})`)
+        return { ok: false, reason: 'retry-suppressed' }
+      }
+    }
+
+    const recordFailure = (outcome: SessionFailureOutcome, extra: { reason?: string; chunks?: number; candidates?: number; created?: number; updated?: number; superseded?: number; skipped?: number; skipDetail?: SkipBreakdown; written?: number } = {}): void => {
+      const now = Date.now()
+      const written = extra.written ?? ((extra.created ?? 0) + (extra.updated ?? 0) + (extra.superseded ?? 0))
+      stats.recordSessionFailure(sessionId, {
+        fingerprint,
+        maxTokens: options.autoSummarizeMaxTokens,
+        modelKey,
+        outcome,
+        at: now,
+        trigger,
+        written,
+      })
+      stats.record({
+        at: now,
+        trigger,
+        sessionKey,
+        outcome,
+        ...(extra.reason !== undefined ? { reason: extra.reason } : {}),
+        maxTokens: options.autoSummarizeMaxTokens,
+        ...(extra.chunks !== undefined ? { chunks: extra.chunks } : {}),
+        ...(extra.candidates !== undefined ? { candidates: extra.candidates } : {}),
+        created: extra.created ?? 0,
+        updated: extra.updated ?? 0,
+        superseded: extra.superseded ?? 0,
+        skipped: extra.skipped ?? 0,
+        ...(extra.skipDetail !== undefined ? { skipDetail: extra.skipDetail } : {}),
+      })
+    }
+
     try {
       const existing = await store.listAll(cwd)
       // 工作区指令链摘要(0.7.2):固化模型看不到基线消息,喂摘要防重复固化;
       // 读取失败静默降级为无摘要,绝不影响固化本身
       const digest = await collectInstructionDigest(cwd, resolveDshHome())
-      const prompt = buildConsolidationPrompt(
-        existing.map(r => r.name),
-        lines.join('\n\n'),
-        options.autoSummarizeMaxMemories,
-        digest,
-      )
-      const assembler = new BlockAssembler()
-      const request: GenerateOptions = {
-        provider,
-        model,
-        messages: [createUserMessage({
-          content: [{ type: 'text', text: prompt }],
-          source: { kind: 'dsh-auto-memory-wh' },
-        })],
+      const chunks = planTranscriptChunks(lines, {
+        maxMemories: options.autoSummarizeMaxMemories,
         maxTokens: options.autoSummarizeMaxTokens,
-        sessionId,
-        signal: abort.signal,
+      })
+      const knownNames = existing.map(r => r.name)
+      const knownSet = new Set(knownNames)
+      const chunkBatches: RawCandidate[][] = []
+
+      for (let idx = 0; idx < chunks.length; idx += 1) {
+        const chunk = chunks[idx]!
+        const prompt = buildConsolidationPrompt(
+          knownNames,
+          chunk.lines.join('\n\n'),
+          chunk.maxMemories,
+          digest,
+        )
+        const assembler = new BlockAssembler()
+        const request: GenerateOptions = {
+          provider,
+          model,
+          messages: [createUserMessage({
+            content: [{ type: 'text', text: prompt }],
+            source: { kind: 'dsh-auto-memory-wh' },
+          })],
+          maxTokens: options.autoSummarizeMaxTokens,
+          sessionId,
+          signal: abort.signal,
+        }
+        for await (const chunkPart of llm.stream(request)) assembler.push(chunkPart)
+        // finish 是 getter 属性(非方法);失败/中止以终止分片形式返回,不是异常
+        const finish = assembler.finish
+        if (finish.kind === 'error') {
+          ctx.logger.warn('[dsh-auto-memory-wh] consolidation llm failed')
+          recordFailure('llm-error', { chunks: idx + 1 })
+          return { ok: false, reason: 'llm-error' }
+        }
+        if (finish.kind === 'aborted') return { ok: false, reason: 'aborted' } // teardown 中止属正常,不推进也不记失败
+        if (finish.kind === 'max-tokens') {
+          // 绝不保存截断片段，也不推进已处理游标，保留待处理内容供调大预算或手动重试。
+          ctx.logger.warn('[dsh-auto-memory-wh] consolidation output truncated at max_tokens; transcript retained for retry')
+          recordFailure('truncated', { chunks: idx + 1 })
+          return { ok: false, reason: 'truncated' }
+        }
+        const text = assembler.blocks()
+          .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+          .map(b => b.text)
+          .join('\n')
+        const parsed = parseCandidates(text)
+        if (parsed === null) {
+          ctx.logger.warn('[dsh-auto-memory-wh] consolidation output was not a JSON array; transcript retained for retry')
+          recordFailure('parse-error', { chunks: idx + 1 })
+          return { ok: false, reason: 'parse-error' }
+        }
+        chunkBatches.push(parsed)
+        // 将前段已提取候选的名称并入已知列表，减少后续分段重复输出同一事实。
+        for (const item of parsed) {
+          try {
+            const norm = normalizeName(String(item.name ?? ''))
+            if (!knownSet.has(norm)) {
+              knownSet.add(norm)
+              knownNames.push(norm)
+            }
+          } catch { /* 非法名称在最终 sanitize 阶段统计 */ }
+        }
       }
-      for await (const chunk of llm.stream(request)) assembler.push(chunk)
-      // finish 是 getter 属性(非方法);失败/中止以终止分片形式返回,不是异常
-      const finish = assembler.finish
-      if (finish.kind === 'error') {
-        ctx.logger.warn('[dsh-auto-memory-wh] consolidation llm failed')
-        stats.record({ at: Date.now(), outcome: 'llm-error', created: 0, updated: 0, superseded: 0, skipped: 0 })
-        return { ok: false, reason: 'llm-error' } // 不消费:留给会话结束重试一次
-      }
-      if (finish.kind === 'aborted') return { ok: false, reason: 'aborted' } // teardown 中止属正常,不告警
-      if (finish.kind === 'max-tokens') {
-        // 审查 minor:evidence 抬高输出体积后截断边际变窄——截断会让
-        // parseCandidates 找不到尾 ] 而整批丢弃,必须与"模型格式错误"可区分
-        ctx.logger.warn('[dsh-auto-memory-wh] consolidation output truncated at max_tokens; raising autoSummarizeMaxTokens is recommended')
-        stats.record({ at: Date.now(), outcome: 'truncated', created: 0, updated: 0, superseded: 0, skipped: 0 })
-        markConsumed()
-        return { ok: false, reason: 'truncated' }
-      }
-      const text = assembler.blocks()
-        .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
-        .map(b => b.text)
-        .join('\n')
-      const candidates = parseCandidates(text)
-      if (candidates === null) {
-        ctx.logger.warn('[dsh-auto-memory-wh] consolidation output was not a JSON array; skipped')
-        stats.record({ at: Date.now(), outcome: 'parse-error', created: 0, updated: 0, superseded: 0, skipped: 0 })
-        markConsumed()
-        return { ok: false, reason: 'parse-error' }
-      }
+
+      const candidates = chunks.length > 1 ? mergeChunkCandidates(chunkBatches) : (chunkBatches[0] ?? [])
+      const fullTranscript = lines.join('\n\n')
       const tally = await applyConsolidationCandidates({
         store,
         cwd,
         candidates,
         options,
         sessionId,
-        transcript: lines.join('\n\n'),
+        transcript: fullTranscript,
       })
       for (const item of tally.summaries) {
         if (['missing', 'invalid', 'failed', 'conflict'].includes(item.result)) ctx.logger.warn(`[dsh-auto-memory-wh] user abstract ${item.result} for ${item.name}; project detail retained`)
       }
-      markConsumed()
       const skipped = tally.duplicate.length + tally.chitchat.length + tally.lowImportance.length + tally.lowQuality.length + tally.invalid
+      const skipDetail = buildSkipBreakdown(candidates.length, tally)
+
+      if (tally.writeErrors.length > 0) {
+        ctx.logger.warn(`[dsh-auto-memory-wh] consolidation stopped on write error after writing ${tally.written} item(s): ${tally.writeErrors.map(e => `${e.name}: ${e.error}`).join('; ')}`)
+        recordFailure('partial-write-failed', {
+          reason: 'write-error',
+          chunks: chunks.length,
+          candidates: candidates.length,
+          created: tally.created.length,
+          updated: tally.updated.length,
+          superseded: tally.superseded.length,
+          skipped,
+          skipDetail,
+          written: tally.written,
+        })
+        if (tally.written > 0) {
+          try { options.onConsolidated?.() } catch { /* 回调失败不影响固化结果 */ }
+        }
+        return { ok: false, reason: 'partial-write-failed', written: tally.written }
+      }
+
+      markProcessed(sessionId, cap)
+      const zeroReason = tally.written === 0 ? classifyZeroWriteReason(candidates.length, tally) : undefined
       stats.record({
         at: Date.now(),
+        trigger,
+        sessionKey,
         outcome: tally.written > 0 ? 'written' : 'nothing-written',
+        ...(zeroReason !== undefined ? { reason: zeroReason } : {}),
+        maxTokens: options.autoSummarizeMaxTokens,
+        chunks: chunks.length,
+        candidates: candidates.length,
         created: tally.created.length,
         updated: tally.updated.length,
         superseded: tally.superseded.length,
         skipped,
+        ...(skipDetail !== undefined ? { skipDetail } : {}),
       })
       if (tally.written > 0) {
-        ctx.logger.info(`[dsh-auto-memory-wh] consolidated ${tally.written} memor${tally.written === 1 ? 'y' : 'ies'} (created=${tally.created.length} updated=${tally.updated.length} superseded=${tally.superseded.length})`)
-      } else if (tally.duplicate.length + tally.chitchat.length + tally.lowImportance.length + tally.lowQuality.length > 0) {
-        ctx.logger.info(`[dsh-auto-memory-wh] consolidation wrote nothing (duplicate=${tally.duplicate.length} chitchat=${tally.chitchat.length} low-importance=${tally.lowImportance.length} low-quality=${tally.lowQuality.length})`)
+        ctx.logger.info(`[dsh-auto-memory-wh] consolidated ${tally.written} memor${tally.written === 1 ? 'y' : 'ies'} (created=${tally.created.length} updated=${tally.updated.length} superseded=${tally.superseded.length} chunks=${chunks.length})`)
+      } else {
+        ctx.logger.info(`[dsh-auto-memory-wh] consolidation wrote nothing (reason=${zeroReason ?? 'empty'} duplicate=${tally.duplicate.length} chitchat=${tally.chitchat.length} low-importance=${tally.lowImportance.length} low-quality=${tally.lowQuality.length} invalid=${tally.invalid})`)
       }
       try { options.onConsolidated?.() } catch { /* 回调失败不影响固化结果 */ }
-      return { ok: true }
+      return tally.written > 0
+        ? { ok: true, written: tally.written }
+        : { ok: true, written: 0, reason: zeroReason, ...(skipDetail !== undefined ? { skipDetail } : {}) }
     } catch (error) {
       ctx.logger.warn(`[dsh-auto-memory-wh] consolidation failed: ${String(error)}`)
-      stats.record({ at: Date.now(), outcome: 'failed', created: 0, updated: 0, superseded: 0, skipped: 0 })
+      recordFailure('failed')
       return { ok: false, reason: 'failed' }
     }
   }
@@ -765,7 +1183,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     if (remainingLines(sessionId, cap).length === 0) return
     const cwd = route.cwd ?? cap.cwd
     if (cwd === undefined) return
-    track(consolidate(sessionId, cap, route.provider, route.model, cwd))
+    track(consolidate(sessionId, cap, route.provider, route.model, cwd, 'idle'))
   }
 
   const scheduleIdle = (sessionId: SessionId): void => {
@@ -784,12 +1202,11 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
       // Do not carry one project's transcript or relevance terms into another.
       clearIdle(session.id)
       captures.delete(session.id)
-      consumed.delete(session.id)
+      stats.clearSessionProgress(session.id)
       return
     }
     // 任何会话事件都算“有活动”:长工具回合里没有消息事件,但工具开始/结束
     // 会重置闲置计时,避免在回合进行中固化半段对话。
-    scheduleIdle(session.id)
     // 请求头/路由事件带 provider/model:插件晚于会话恢复加载时,agent/created 可能
     // 已经错过,但下一次请求的 header 仍会经过这里。
     const routeData = event.data as {
@@ -802,27 +1219,33 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     if (typeof provider === 'string' && typeof model === 'string') {
       routes.set(session.id, { provider, model, cwd: effectiveProjectCwd(ctx, session) })
     }
+    // First event may be the only event carrying the route; arm the timer after recording it.
+    scheduleIdle(session.id)
     if (event.type === 'user/message') {
       const message = event.data
       // 只捕获真实人类输入(插件注入的上下文不含持久价值)
       if (message.source?.kind !== 'user') return
       const text = captureText('user', message as { content: unknown })
       if (text === null) return
-      const cap = captures.get(session.id) ?? { cwd: effectiveProjectCwd(ctx, session), lines: [], lastAt: Date.now() }
+      const cap = captures.get(session.id) ?? { cwd: effectiveProjectCwd(ctx, session), lines: [], baseOffset: 0, lastAt: Date.now() }
       cap.session = session as unknown as SessionRef
       cap.cwd = effectiveProjectCwd(ctx, session) ?? cap.cwd
       cap.lastAt = Date.now()
-      cap.lines = appendCapped(cap.lines, `USER: ${text}`)
+      const nextState = appendCappedWithOffset({ lines: cap.lines, baseOffset: cap.baseOffset }, `USER: ${text}`)
+      cap.lines = nextState.lines
+      cap.baseOffset = nextState.baseOffset
       captures.set(session.id, cap)
     } else if (event.type === 'assistant/message') {
       if (!options.autoSummarize) return // 固化关:只留 USER 捕获(词集),ASSISTANT 不需要
       const text = captureText('assistant', event.data.message as { content: unknown })
       if (text === null) return
-      const cap = captures.get(session.id) ?? { cwd: effectiveProjectCwd(ctx, session), lines: [], lastAt: Date.now() }
+      const cap = captures.get(session.id) ?? { cwd: effectiveProjectCwd(ctx, session), lines: [], baseOffset: 0, lastAt: Date.now() }
       cap.session = session as unknown as SessionRef
       cap.cwd = effectiveProjectCwd(ctx, session) ?? cap.cwd
       cap.lastAt = Date.now()
-      cap.lines = appendCapped(cap.lines, `ASSISTANT: ${text}`)
+      const nextState = appendCappedWithOffset({ lines: cap.lines, baseOffset: cap.baseOffset }, `ASSISTANT: ${text}`)
+      cap.lines = nextState.lines
+      cap.baseOffset = nextState.baseOffset
       captures.set(session.id, cap)
     }
   })
@@ -856,7 +1279,6 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     const depth = Math.max(agent.session.header.delegationDepth ?? 0, agent.options?.subagentDepth ?? 0)
     const route = resolveRoute(sessionId)
     if (depth > 0) {
-      consumed.delete(sessionId)
       routes.delete(sessionId)
       return
     }
@@ -864,32 +1286,30 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     const model = agent.options?.model ?? route?.model
     const cwd = effectiveProjectCwd(ctx, agent.session) ?? cap.cwd
     if (provider === undefined || model === undefined || cwd === undefined) {
-      consumed.delete(sessionId)
       routes.delete(sessionId)
       return
     }
-    track(consolidate(sessionId, cap, provider, model, cwd))
-    // consolidate 在第一个 await 前已同步取走剩余行,之后可以清理映射
-    consumed.delete(sessionId)
+    track(consolidate(sessionId, cap, provider, model, cwd, 'dispose'))
+    // consolidate 在第一个 await 前已同步取走剩余行;持久化进度与失败诊断保留在 stats 中供重启后追溯
     routes.delete(sessionId)
   })
 
-  // 会话离开 live store 时兜底清理缓冲(agent/disposed 未覆盖的关闭路径)
+  // 会话离开 live store 时兜底清理内存缓冲(保留持久化进度与诊断以便重开/重启后追溯)
   ctx.on('session/disposed', session => {
     clearIdle(session.id)
     captures.delete(session.id)
     sessionRefs.delete(session.id)
     routes.delete(session.id)
-    consumed.delete(session.id)
   })
 
-  // teardown:先中止在途 LLM 调用,再排空(emit 监听不被 await,优雅退出靠这里兜底)
+  // teardown:先中止在途 LLM 调用,再排空在途固化与诊断持久化写入
   ctx.effect(function* () {
     yield async () => {
       for (const timer of idleTimers.values()) clearTimeout(timer)
       idleTimers.clear()
       abort.abort()
       await Promise.allSettled([...active])
+      await stats.flush()
     }
   }, 'dsh-auto-memory-wh consolidation')
 
@@ -909,14 +1329,14 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
    * 这是“总结”的可靠来源:插件晚于会话恢复加载、或 session/event 未送达时,
    * 缓冲为空,但宿主内存里的会话日志始终完整。
    */
-  const transcriptOf = (session: LiveSessionLike): { lines: string[]; lastAt: number; cwd?: string } | undefined => {
+  const transcriptOf = (session: LiveSessionLike): { lines: string[]; baseOffset: number; lastAt: number; cwd?: string } | undefined => {
     let events: readonly SessionEventLike[]
     try {
       events = session.snapshotEvents?.() ?? session.events ?? []
     } catch {
       return undefined
     }
-    let lines: string[] = []
+    let state: CappedTranscriptState = { lines: [], baseOffset: 0 }
     let lastAt = 0
     for (const event of events) {
       try {
@@ -925,27 +1345,27 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
           if (data?.source?.kind !== 'user') continue
           const text = captureText('user', data)
           if (text === null) continue
-          lines = appendCapped(lines, `USER: ${text}`)
+          state = appendCappedWithOffset(state, `USER: ${text}`)
           lastAt = Math.max(lastAt, event.time)
         } else if (event.type === 'assistant/message' && options.autoSummarize) {
           const data = event.data as { message?: { content: unknown }; content: unknown }
           const text = captureText('assistant', data?.message ?? data)
           if (text === null) continue
-          lines = appendCapped(lines, `ASSISTANT: ${text}`)
+          state = appendCappedWithOffset(state, `ASSISTANT: ${text}`)
           lastAt = Math.max(lastAt, event.time)
         }
       } catch {
         // 单条事件形状异常不影响整段对话的重建。
       }
     }
-    if (lines.length === 0) return undefined
+    if (state.lines.length === 0) return undefined
     let cwd: string | undefined
     try {
       cwd = effectiveProjectCwd(ctx, session as never)
     } catch {
       cwd = session.header?.cwd
     }
-    return { lines, lastAt: lastAt || Date.now(), cwd: cwd ?? session.header?.cwd }
+    return { lines: state.lines, baseOffset: state.baseOffset, lastAt: lastAt || Date.now(), cwd: cwd ?? session.header?.cwd }
   }
 
   /**
@@ -997,14 +1417,16 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
           if ((session.header?.delegationDepth ?? 0) > 0) continue
           const transcript = transcriptOf(session)
           if (transcript === undefined) continue
-          const pending = transcript.lines.length - (consumed.get(session.id) ?? 0)
-          if (pending <= 0) continue
+          const pendingLines = remainingLines(session.id, transcript)
+          if (pendingLines.length <= 0) continue
+          const lastFailure = matchingFailureInfo(session.id, pendingLines)
           rows.push({
             id: session.id,
             cwd: transcript.cwd ?? session.header?.cwd,
             title: deriveSessionTitle(transcript.lines),
             lastActivityAt: transcript.lastAt,
-            lines: pending,
+            lines: pendingLines.length,
+            ...(lastFailure !== undefined ? { lastFailure } : {}),
           })
         } catch {
           // 单个会话形状异常不应清空整个列表。
@@ -1013,16 +1435,24 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     } else {
       for (const [id, cap] of captures) {
         if (resolveRoute(id) === undefined) continue
-        const lines = remainingLines(id, cap).length
-        if (lines === 0) continue
-        rows.push({ id, cwd: cap.cwd, title: deriveSessionTitle(cap.lines), lastActivityAt: cap.lastAt, lines })
+        const pendingLines = remainingLines(id, cap)
+        if (pendingLines.length === 0) continue
+        const lastFailure = matchingFailureInfo(id, pendingLines)
+        rows.push({
+          id,
+          cwd: cap.cwd,
+          title: deriveSessionTitle(cap.lines),
+          lastActivityAt: cap.lastAt,
+          lines: pendingLines.length,
+          ...(lastFailure !== undefined ? { lastFailure } : {}),
+        })
       }
     }
     rows.sort((a, b) => b.lastActivityAt - a.lastActivityAt)
     return rows.slice(0, Math.max(0, limit))
   }
 
-  /** 面板“立即总结”:不等待闲置窗口,但仍然过门槛、仍然只固化未消费的行。 */
+  /** 面板“立即总结”:不等待闲置窗口,跳过自动失败抑制,仍过门槛且只固化未成功处理的行。 */
   const summarize = async (sessionId: SessionId): Promise<ConsolidationRunOutcome> => {
     const store = sessionStore()
     let live: LiveSessionLike | undefined
@@ -1042,17 +1472,18 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
       const cap: SessionCapture = {
         cwd,
         lines: transcript.lines,
+        baseOffset: transcript.baseOffset,
         lastAt: transcript.lastAt,
         session: live,
       }
-      return consolidate(sessionId, cap, route.provider, route.model, cwd)
+      return consolidate(sessionId, cap, route.provider, route.model, cwd, 'manual')
     }
     const cap = captures.get(sessionId)
     const route = resolveRoute(sessionId)
     if (cap === undefined || route === undefined) return { ok: false, reason: 'unknown-session' }
     const cwd = route.cwd ?? cap.cwd
     if (cwd === undefined) return { ok: false, reason: 'unknown-session' }
-    return consolidate(sessionId, cap, route.provider, route.model, cwd)
+    return consolidate(sessionId, cap, route.provider, route.model, cwd, 'manual')
   }
 
   const agentCount = (): number => {
@@ -1121,12 +1552,14 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
       if (userLines.length === 0) return undefined
       return userLines.map(line => line.slice('USER: '.length)).join('\n').slice(0, 1200)
     },
-    flush: () => Promise.allSettled([...active]).then(() => undefined),
+    flush: async () => {
+      await Promise.allSettled([...active])
+      await stats.flush()
+    },
     cleanup: sessionId => {
       clearIdle(sessionId)
       captures.delete(sessionId)
       sessionRefs.delete(sessionId)
-      consumed.delete(sessionId)
     },
     stats: () => stats.snapshot(options.autoSummarize, options.autoSummarizeIdleMinutes),
     recent,

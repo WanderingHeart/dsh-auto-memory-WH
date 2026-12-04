@@ -138,6 +138,25 @@ describe('buildGraph', () => {
     expect(graph.edges[0]!.score).toBeGreaterThanOrEqual(20)
   })
 
+  it('links distinct overview categories through specific shared background facts', () => {
+    const graph = buildGraph([
+      { ...record('identity'), title: '基本信息', description: '就读杭州电子科技大学，高中毕业于湖南师大附中', topic: '身份' },
+      { ...record('goal'), title: '考研目标', description: '高中在湖南师大附中，之后进入杭州电子科技大学，计划继续读研', topic: '考研' },
+      { ...record('plugin'), title: '插件发布', description: '记忆插件发布到市场并检查版本', topic: '插件' },
+    ], { threshold: 20 })
+    expect(graph.edges).toHaveLength(1)
+    expect([graph.edges[0]!.from, graph.edges[0]!.to].sort()).toEqual(['goal', 'identity'])
+  })
+
+  it('does not link generic text repeated across many memories', () => {
+    const names = ['apple', 'banana', 'coconut', 'dragonfruit', 'elderberry', 'fig', 'grapefruit', 'hazelnut', 'kiwi', 'lemon', 'mango', 'orange']
+    const records = names.map((name, index): RelatednessRecord => ({
+      name, title: name, description: name, body: '这是一条自动生成的记忆内容，仅供查看。',
+      type: 'reference', scope: 'user', topic: `主题 ${index}`,
+    }))
+    expect(buildGraph(records, { threshold: 20 }).edges).toHaveLength(0)
+  })
+
   it('handles 500 records within the interactive budget', () => {
     const records = Array.from({ length: 500 }, (_, index) => record(`memory-${index}`, `shared topic number ${index % 7} deploy pipeline`))
     const started = Date.now()
