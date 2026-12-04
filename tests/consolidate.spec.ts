@@ -4,7 +4,14 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  appendCapped, buildConsolidationPrompt, captureText, parseCandidates, sanitizeCandidate,
+  appendCapped,
+  appendCappedWithOffset,
+  buildConsolidationPrompt,
+  captureText,
+  mergeChunkCandidates,
+  parseCandidates,
+  planTranscriptChunks,
+  sanitizeCandidate,
 } from '../src/consolidate.ts'
 
 describe('captureText', () => {
@@ -115,5 +122,63 @@ describe('buildConsolidationPrompt', () => {
   it('空白 digest 视为未传(不注入空段)', () => {
     const prompt = buildConsolidationPrompt([], 'USER: hi', 5, '   \n  ')
     expect(prompt).not.toContain('<workspace-instructions>')
+  })
+  it('超多已有记忆名与超长指令摘要受长度上限控制', () => {
+    const names = Array.from({ length: 200 }, (_, i) => `memory-entry-name-${String(i).padStart(3, '0')}`)
+    const prompt = buildConsolidationPrompt(names, 'USER: hi', 2, '规则'.repeat(3000))
+    expect(prompt).toContain('more)')
+    expect(prompt.length).toBeLessThan(8000)
+  })
+})
+
+describe('appendCappedWithOffset 与 planTranscriptChunks', () => {
+  it('超过 40 行滑动淘汰时单调递增 baseOffset', () => {
+    let state = { lines: [] as string[], baseOffset: 0 }
+    for (let i = 0; i < 45; i += 1) {
+      state = appendCappedWithOffset(state, `USER: line-${i}`)
+    }
+    expect(state.lines).toHaveLength(40)
+    expect(state.baseOffset).toBe(5)
+    expect(state.baseOffset + state.lines.length).toBe(45)
+    expect(state.lines[0]).toBe('USER: line-5')
+    expect(state.lines[39]).toBe('USER: line-44')
+  })
+
+  it('超过 24000 字符滑动淘汰时精确推进 baseOffset', () => {
+    let state = { lines: [] as string[], baseOffset: 0 }
+    for (let i = 0; i < 20; i += 1) {
+      state = appendCappedWithOffset(state, `USER: ${'x'.repeat(1800)}-${i}`)
+    }
+    expect(state.baseOffset).toBeGreaterThan(0)
+    expect(state.baseOffset + state.lines.length).toBe(20)
+    expect(state.lines.join('\n').length).toBeLessThanOrEqual(24_000)
+  })
+
+  it('短会话单段执行；长会话按消息边界切分且每段限 1–2 项、总段数不超上限', () => {
+    const shortLines = ['USER: 一', 'ASSISTANT: 二', 'USER: 三']
+    expect(planTranscriptChunks(shortLines, { maxMemories: 5, maxTokens: 4096 })).toEqual([{ lines: shortLines, maxMemories: 5 }])
+
+    const longLines: string[] = []
+    for (let i = 0; i < 15; i += 1) {
+      longLines.push(`USER: 第 ${i + 1} 轮用户输入`)
+      longLines.push(`ASSISTANT: 第 ${i + 1} 轮助手回复`)
+    }
+    const chunks = planTranscriptChunks(longLines, { maxMemories: 5, maxTokens: 4096 })
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.length).toBeLessThanOrEqual(4)
+    expect(chunks.every(c => c.maxMemories <= 2)).toBe(true)
+    expect(chunks.flatMap(c => c.lines)).toEqual(longLines)
+  })
+
+  it('跨段候选按名称与正文去重并优先保留高重要度版本', () => {
+    const merged = mergeChunkCandidates([
+      [{ name: 'alpha-rule', description: '旧描述', type: 'user', body: '内容一', importance: 5 }],
+      [
+        { name: 'alpha-rule', description: '更完整描述', type: 'user', body: '内容一改进', importance: 8 },
+        { name: 'beta-rule', description: '不同名称同正文', type: 'user', body: '内容一', importance: 6 },
+      ],
+    ])
+    expect(merged).toHaveLength(1)
+    expect(merged[0]?.importance).toBe(8)
   })
 })

@@ -114,6 +114,21 @@ describe('frontmatter 往返', () => {
 })
 
 describe('MemoryStore CRUD 与索引', () => {
+  it('initializes beside an atomic format-marker temporary file but still rejects unrelated files', async () => {
+    await fsp.rm(join(root, '.wh-format.json'))
+    const tempMarker = join(root, '.wh-format.json.00000000-0000-4000-8000-000000000000.tmp')
+    await fsp.writeFile(tempMarker, '{"format":"dsh-auto-memory-wh","version":1}\n')
+    const original = new OriginalMemoryStore(root)
+    await original.write({ name: 'init-check', description: '初始化', type: 'user', body: '测试' }, 'user')
+    expect((await original.read('init-check', 'user'))?.name).toBe('init-check')
+
+    await fsp.rm(join(root, '.wh-format.json'))
+    await fsp.rm(join(root, '_user'), { recursive: true })
+    await fsp.writeFile(join(root, 'legacy-memory.md'), 'legacy data')
+    await expect(original.write({ name: 'blocked', description: '拒绝', type: 'user', body: '测试' }, 'user'))
+      .rejects.toThrow('Unmarked existing data requires a migration plan')
+  })
+
   it('write 后 MEMORY.md 出现索引行(无独立标题行,按 name 排序)', async () => {
     await store.write({ name: 'b-second', description: '第二条', type: 'user', body: 'y' }, 'project', CWD)
     await store.write({ name: 'a-first', description: '第一条', type: 'user', body: 'x' }, 'project', CWD)

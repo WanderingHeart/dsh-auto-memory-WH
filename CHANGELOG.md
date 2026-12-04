@@ -1,5 +1,77 @@
 # Changelog
 
+## [1.2.0] — 2026-12-04
+
+- **Reliable conversation summarization & retry mechanism**:
+  - Separate attempted consolidation runs from processed transcript cursors so `max-tokens` truncation, parse/LLM errors, and partial write failures remain retryable manually while suppressing duplicate automatic calls on identical content, budget, and model.
+  - Track monotonic offsets across the 40-line / 24,000-character sliding capture buffer, chunk long sessions along message boundaries (up to 4 chunks, 1–2 candidates per chunk), raise default `autoSummarizeMaxTokens` to `4096`, and deduplicate identical updates idempotently on retry.
+  - Persist privacy-safe consolidation diagnostics and per-session progress locally in `.wh-consolidation-runs.json` (30-day retention, max 50 runs, no transcript text or raw session IDs), show prior failure hints in the Summarize popover, and classify zero-write outcomes (`[]`, all-duplicate, low-quality, low-importance, chitchat, invalid).
+  - Tolerate format-marker temporary files during new-store initialization on Windows, including entries removed between directory listing and inspection; unrelated legacy files still block initialization.
+- **Relationship graph & navigation improvements**:
+  - Link memories across topics on distinctive shared Chinese fact phrases while filtering common template phrases.
+  - Return from a canceled new-memory draft or Character Arc to the graph or full list that opened it, and reload whichever view is active from the top Refresh button (with layout preservation and one-turn rotation).
+- **Management UI polish & crisp micro-interactions**:
+  - Align `.dam-wh-search input` text cleanly (`padding: 7px 10px`) and fix search bar collapse snapping by smoothly transitioning width, opacity, and horizontal scale in both directions.
+  - Redesign the Settings and Summarize popovers with clean borderless soft-fill hover highlights to avoid subpixel stroke blur on scaled Windows displays, and align toolbar/icon button hover tint and snappy transition speeds (`0.07s` transform / `0.04s` color).
+  - Add quick, unobtrusive open/close fades for settings menus, toolbar popovers, drawers, editor, merge panels, and the merge history dialog (respecting `prefers-reduced-motion: reduce`), while keeping main view switches instant.
+
+## [1.1.2-rc.6] — 2026-12-04 (local UI polish)
+
+- Remove the full-view page-switch fade animation and drawer switch delay so navigating between the graph, full list, record detail, and Character Arc is instant, while keeping crisp button micro-interactions, smooth search bar collapse, and quick drawer/popover open-close fades.
+
+## [1.1.2-rc.5] — 2026-12-04 (local UI polish)
+
+- Switch page and drawer transitions from simultaneous cross-fade to sequential fade-through (old view fades cleanly to blank surface in `0.11s`, then the next view fades in over `0.15s`), eliminating overlapping text and button ghosting during navigation.
+
+## [1.1.2-rc.4] — 2026-12-04 (local UI polish)
+
+- Halve toolbar and icon button transition durations (`0.07s` transform / `0.04s` color / `0.06s` shadow) for snappy, immediate feedback.
+
+## [1.1.2-rc.3] — 2026-12-04 (local UI polish)
+
+- Align toolbar and icon button hover fill lightness (6% subtle tint) and crisp `0.08s` color transition speed with the Settings menu items.
+
+## [1.1.2-rc.2] — 2026-12-04 (local UI polish)
+
+- Replace heavy 1px stroked menu rows and horizontal hover shift inside the Settings and Summarize popovers with clean borderless soft-fill highlights so items render crisply without subpixel blur on scaled Windows displays.
+- Soften toolbar and icon button hover highlights with native hover background fills and subtle borders.
+
+## [1.1.2-rc.1] — 2026-12-04 (local UI motion preview)
+
+- Add smooth micro-interactions (hover lift/highlight and crisp press feedback) across all buttons, icon buttons, settings actions, summary rows, and Character Arc entry links, plus a subtle rotation on the settings gear when open.
+- Fix the search bar collapse jump by keeping a stable flex basis and smoothly transitioning width, opacity, and horizontal scale in both directions.
+- Add fade-in and fade-out transitions across all view switches (relationship graph, full memory list, record detail, Character Arc), settings menus, toolbar popovers, side drawers, editor, merge panels, and the merge history dialog, while preserving instant accessibility semantics and `prefers-reduced-motion: reduce` support.
+
+## [1.1.1] — 2026-12-04
+
+- Consolidate the verified `1.1.1-rc.1` through `1.1.1-rc.3` improvements into the saved `1.1.1` milestone:
+  - Cross-topic relationship graph linking on distinctive shared Chinese fact phrases, and view-aware back navigation from canceled drafts and Character Arc.
+  - Top Refresh reloads the active view (full list, relationship graph, or Character Arc) with layout preservation and one-turn rotation animation.
+  - Separate attempted consolidation runs from processed transcript cursors so truncation, parse/LLM errors, and partial write failures remain retryable manually while suppressing duplicate automatic calls on identical content/budget/model.
+  - Track monotonic offsets across the 40-line / 24,000-character sliding capture buffer, chunk long sessions along message boundaries (up to 4 chunks, 1–2 candidates per chunk), raise default `autoSummarizeMaxTokens` to `4096`, and deduplicate identical updates idempotently on retry.
+  - Persist privacy-safe consolidation diagnostics and session progress in `.wh-consolidation-runs.json` (30-day retention, max 50 runs), classify zero-write outcomes in the Summarize popover and Storage drawer, and align `.dam-wh-search input` text cleanly with `padding: 7px 10px`.
+
+## [1.1.1-rc.3] — 2026-12-04 (local candidate)
+
+- Separate attempted consolidation runs from processed transcript progress: `max-tokens` truncation, `parse-error`, `llm-error`, and mid-batch write errors no longer advance the processed cursor, keeping the session available for manual retry while suppressing repeated automatic calls on identical content/budget/model.
+- Track monotonic offsets across the 40-line / 24,000-character sliding capture buffer so newly appended turns after eviction are accurately consolidated without drifting.
+- Chunk long conversations along message boundaries (up to 4 chunks, 1–2 candidates per chunk), bound existing memory names and workspace instruction digest lengths in the prompt, raise default `autoSummarizeMaxTokens` to `4096`, and deduplicate identical updates idempotently on retry.
+- Persist bounded, privacy-safe consolidation run diagnostics and per-session progress locally in `.wh-consolidation-runs.json` (30-day retention, max 50 runs, no transcript text or raw session IDs), show prior failure hints in the Summarize popover, and classify zero-write outcomes (`[]`, all-duplicate, low-quality, low-importance, chitchat, invalid).
+- Remove stale 30px horizontal icon padding from `.dam-wh-search input` so search placeholder and input text align cleanly to the left edge.
+
+## [1.1.1-rc.2] — 2026-12-04 (local daily trial)
+
+- Make the top Refresh button reload whichever view is open: the full list, relationship graph, or Character Arc. Preserve graph positions when its nodes and edges are unchanged.
+- Rotate the Refresh icon once on each click, with reduced-motion support.
+- Show the last conversation-summarization outcome and distinguish a completed zero-write run from a new memory. Clarify that the run statistics include both manual and automatic attempts.
+
+## [1.1.1-rc.1] — 2026-12-04 (local daily trial)
+
+- Connect memories with distinctive shared Chinese fact phrases even when their topics differ; filter common template phrases to reduce false links.
+- Return from a canceled new-memory draft or Character Arc to the graph or full list that opened it.
+- Report the actual number of memories written by manual conversation summarization and start the idle timer when a model route first becomes available.
+- This is a local trial build; it has not been published to npm or GitHub.
+
 ## [1.1.0] — 2026-12-02
 
 - Summarize current cross-conversation memories in Character Arc, with source-linked personal and project sections. Keep automatic and manual conversation summaries available.

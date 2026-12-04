@@ -18,8 +18,19 @@ describe('WH configuration compatibility', () => {
     const config = plugin.normalizeConfig(plugin.Config({}))
     expect(config.autoSummarizeMinTurns).toBe(2)
     expect(config.autoSummarizeMinChars).toBe(600)
+    expect(config.autoSummarizeMaxTokens).toBe(4096)
+    expect(config.autoSummarizeMaxMemories).toBe(5)
     expect(config.autoSummarizeDedupe).toBe(true)
     expect(config.notifyWhale).toBe('auto')
+  })
+  it('validates autoSummarizeMaxTokens and autoSummarizeMaxMemories bounds', () => {
+    expect(plugin.normalizeConfig(plugin.Config({ autoSummarizeMaxTokens: 2048, autoSummarizeMaxMemories: 2 })).autoSummarizeMaxTokens).toBe(2048)
+    for (const value of [100, 40000, 1024.5, Infinity]) {
+      expect(() => plugin.normalizeConfig(plugin.Config({ autoSummarizeMaxTokens: value }))).toThrow(/autoSummarizeMaxTokens/)
+    }
+    for (const value of [0, 21, 2.5]) {
+      expect(() => plugin.normalizeConfig(plugin.Config({ autoSummarizeMaxMemories: value }))).toThrow(/autoSummarizeMaxMemories/)
+    }
   })
   it('accepts only auto/off for the whale notification channel', () => {
     expect(plugin.normalizeConfig(plugin.Config({ notifyWhale: 'off' })).notifyWhale).toBe('off')

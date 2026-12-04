@@ -6,6 +6,7 @@ import { withFileLock } from '@deepseek-ai/dsh-atomic-write'
 import { PLUGIN_VERSION } from './identity.ts'
 
 export const FORMAT_FILE = '.wh-format.json'
+const FORMAT_TEMP_FILE = /^\.wh-format\.json\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/i
 export const ROOT_LOCK = '.wh-writer'
 export const JOURNAL = '.wh-transaction.json'
 export const PROJECT_FILE = '.wh-project.json'
@@ -133,7 +134,15 @@ async function validateFormat(root: string): Promise<void> {
     const entries = (await fs.readdir(root)).filter(name => name !== ROOT_LOCK + '.lock')
     for (const name of entries) {
       const target = inside(root, name)
-      const stat = await fs.lstat(target)
+      let stat
+      try { stat = await fs.lstat(target) }
+      catch (error) {
+        // An atomic writer may rename away a temporary entry between readdir and lstat.
+        if (errorCode(error) === 'ENOENT') continue
+        throw error
+      }
+      // A concurrent/crashed format-marker write is not legacy memory data.
+      if (FORMAT_TEMP_FILE.test(name) && stat.isFile()) continue
       if (!stat.isDirectory() || (await fs.readdir(target)).length !== 0) throw new Error('Unmarked existing data requires a migration plan')
     }
     await durableWrite(file, JSON.stringify({ format: 'dsh-auto-memory-wh', version: 1 }) + '\n')

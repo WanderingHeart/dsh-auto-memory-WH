@@ -136,6 +136,16 @@ describe('consolidation idle trigger (v0.12.3)', () => {
     expect(stub.calls).toHaveLength(1)
   })
 
+  it('arms the idle timer when the first captured event supplies the model route', async () => {
+    vi.useFakeTimers()
+    const { events, stub, handle, session } = await setup()
+    const event = userEvent('帮我记住：周末去西湖')
+    events.emit('session/event', session, { ...event, data: { ...event.data, header: { config: { provider: 'provider-a', model: 'model-a' } } } })
+    await vi.advanceTimersByTimeAsync(3_600_001)
+    await handle.flush()
+    expect(stub.calls).toHaveLength(1)
+  })
+
   it('does not arm the timer when idleMinutes is 0', async () => {
     vi.useFakeTimers()
     const { events, stub, handle, session, agent } = await setup({ autoSummarizeIdleMinutes: 0 })
@@ -161,7 +171,7 @@ describe('consolidation idle trigger (v0.12.3)', () => {
     const rows = handle.recent(3)
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ id: 's1', cwd })
-    expect(await handle.summarize('s1' as never)).toEqual({ ok: true })
+    expect(await handle.summarize('s1' as never)).toMatchObject({ ok: true, written: expect.any(Number) })
     expect(stub.calls).toHaveLength(1)
     expect(await store.list('project', cwd)).toHaveLength(1)
     expect((await store.list('user', cwd))[0]?.body).toBe('用户有项目调试经验。')
@@ -181,7 +191,7 @@ describe('consolidation idle trigger (v0.12.3)', () => {
 
     expect(handle.diagnostics()).toMatchObject({ captures: 1, routes: 1, agents: 0, autoSummarize: true })
     expect(handle.recent(3).map(row => row.id)).toEqual(['s2'])
-    expect(await handle.summarize('s2' as never)).toEqual({ ok: true })
+    expect(await handle.summarize('s2' as never)).toMatchObject({ ok: true, written: expect.any(Number) })
     expect(stub.calls).toHaveLength(1)
     expect(stub.calls[0]).toMatchObject({ provider: 'provider-b', model: 'model-b' })
     expect(await store.list('project', cwd)).toHaveLength(1)
@@ -217,7 +227,7 @@ describe('consolidation idle trigger (v0.12.3)', () => {
     expect(() => handle.diagnostics()).not.toThrow()
     expect(handle.diagnostics()).toMatchObject({ captures: 1, routes: 1, agents: 0 })
     expect(handle.recent(3).map(row => row.id)).toEqual(['s3'])
-    expect(await handle.summarize('s3' as never)).toEqual({ ok: true })
+    expect(await handle.summarize('s3' as never)).toMatchObject({ ok: true, written: expect.any(Number) })
     expect(stub.calls).toHaveLength(1)
   })
 
@@ -232,7 +242,7 @@ describe('consolidation idle trigger (v0.12.3)', () => {
     expect(rows[0]).toMatchObject({ id: 's1', lines: 1 })
 
     // 手动触发不等待闲置窗口；成功后再点应得到“没有新内容”。
-    expect(await handle.summarize('s1' as never)).toEqual({ ok: true })
+    expect(await handle.summarize('s1' as never)).toMatchObject({ ok: true, written: expect.any(Number) })
     expect(stub.calls).toHaveLength(1)
     expect(await store.list('project', cwd)).toHaveLength(1)
     expect((await store.list('user', cwd))[0]?.body).toBe('用户有项目调试经验。')
@@ -272,7 +282,7 @@ describe('consolidation idle trigger (v0.12.3)', () => {
     const rows = handle.recent(3)
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ id: 's4', lines: 2, title: '帮我记住:周三体检' })
-    expect(await handle.summarize('s4' as never)).toEqual({ ok: true })
+    expect(await handle.summarize('s4' as never)).toMatchObject({ ok: true, written: expect.any(Number) })
     expect(stub.calls).toHaveLength(1)
     expect(stub.calls[0]).toMatchObject({ provider: 'provider-d', model: 'model-d' })
     expect(await store.list('project', root)).toHaveLength(1)

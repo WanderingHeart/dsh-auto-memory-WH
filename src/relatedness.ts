@@ -143,17 +143,30 @@ function prepareRelated(record: RelatednessRecord) {
     titleTokens: tokenize([record.title, record.name].join(' ')),
     descriptionTokens: tokenize(record.description),
     bodyTokens: tokenize(record.body),
+    anchors: distinctivePhrases([record.title, record.description, record.body?.slice(0, 2000)].join(' ')),
   }
 }
 
 type PreparedRelated = ReturnType<typeof prepareRelated>
+
+/** Longer shared Chinese phrases preserve names and places that bigram overlap dilutes in long summaries. */
+function distinctivePhrases(text: string): Set<string> {
+  const phrases = new Set<string>()
+  for (const run of text.match(/[\u3400-\u9fff]{5,}/gu) ?? []) {
+    for (let index = 0; index + 5 <= run.length; index += 1) {
+      phrases.add(run.slice(index, index + 5))
+      if (phrases.size >= 512) return phrases
+    }
+  }
+  return phrases
+}
 
 /**
  * The graph needs content evidence. Type, scope and update time are useful to
  * rank related records, but cannot by themselves assert a visible connection.
  * Cross-field matches cover a title explained in another record's body.
  */
-function graphScore(left: PreparedRelated, right: PreparedRelated): number {
+function graphScore(left: PreparedRelated, right: PreparedRelated, phraseFrequency: ReadonlyMap<string, number>, maxFrequency: number): number {
   const explicit = right.mention?.test(left.text) || left.mention?.test(right.text)
   const title = Math.round(25 * overlap(left.titleTokens, right.titleTokens))
   const description = Math.round(15 * overlap(left.descriptionTokens, right.descriptionTokens))
@@ -169,11 +182,20 @@ function graphScore(left: PreparedRelated, right: PreparedRelated): number {
   const topic = left.record.topic?.trim()
   const sharedTopic = !!topic && topic !== '未分类' && topic !== 'unclassified'
     && topic === right.record.topic?.trim()
-  const evidence = title + description + body + titleDescription + titleBody + (sharedTopic ? 15 : 0)
+  let sharedPhrases = 0
+  const smaller = left.anchors.size <= right.anchors.size ? left.anchors : right.anchors
+  const larger = smaller === left.anchors ? right.anchors : left.anchors
+  for (const phrase of smaller) {
+    if (larger.has(phrase) && (phraseFrequency.get(phrase) ?? 0) <= maxFrequency) sharedPhrases += 1
+    if (sharedPhrases >= 6) break
+  }
+  const anchor = Math.min(30, sharedPhrases * 5)
+  const evidence = title + description + body + titleDescription + titleBody + (sharedTopic ? 15 : 0) + anchor
   // A single generic term must not join two otherwise unrelated memories.
-  const signals = [title, description, body, titleDescription, titleBody, sharedTopic ? 15 : 0]
+  const signals = [title, description, body, titleDescription, titleBody, sharedTopic ? 15 : 0, anchor]
     .filter(points => points >= 2).length
-  if (!explicit && (evidence < 18 || signals < 2)) return 0
+  // One unusually long shared name or several shorter phrases can bridge distinct topics.
+  if (!explicit && (evidence < 18 || (signals < 2 && sharedPhrases < 4))) return 0
   const context = (left.record.sameProject && right.record.sameProject ? 5 : 0)
     + (left.record.type === right.record.type ? 3 : 0)
   return Math.min(100, evidence + (explicit ? 40 : 0) + context)
@@ -313,6 +335,11 @@ export function buildGraph(
   // Prepare text, token sets and literal mention patterns once per record.
   // Keep the original candidate filter, stable tie order, and top-N selection.
   const prepared = records.map(prepareRelated)
+  const phraseFrequency = new Map<string, number>()
+  for (const { anchors } of prepared) {
+    for (const phrase of anchors) phraseFrequency.set(phrase, (phraseFrequency.get(phrase) ?? 0) + 1)
+  }
+  const maxPhraseFrequency = Math.max(3, Math.ceil(records.length * 0.1))
   const qualified = records.some(record => record.sourceId !== undefined)
   const keyOf = (record: RelatednessRecord): string => `${record.sourceId ?? record.scope}:${record.name}`
   const candidates = prepared.filter(({ record, descriptionTokens, bodyTokens }) =>
@@ -323,7 +350,7 @@ export function buildGraph(
     for (const right of candidates) {
       const { name, scope } = right.record
       if (keyOf(right.record) === keyOf(target)) continue
-      const score = graphScore(left, right)
+      const score = graphScore(left, right, phraseFrequency, maxPhraseFrequency)
       if (score >= threshold) hits.push({ name, scope, key: keyOf(right.record), score })
     }
     hits.sort(compareRelated)

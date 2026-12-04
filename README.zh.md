@@ -4,7 +4,7 @@
 
 插件提供主题整理、可撤销合并、原生提醒、可视化管理、导入导出与备份。按需读取正文、按字节预算注入索引；基础检索和词面合并不额外调用模型。自动或手动总结使用宿主配置的模型，会产生 token 消耗。
 
-当前稳定版 **1.0.4**。
+当前稳定版 **1.2.0**。
 
 - npm 包名：[`dsh-auto-memory-wh`](https://www.npmjs.com/package/dsh-auto-memory-wh)
 - GitHub 仓库：[`WanderingHeart/dsh-auto-memory-WH`](https://github.com/WanderingHeart/dsh-auto-memory-WH)
@@ -14,7 +14,7 @@
 需要 DSH `>=0.2.1-rc.5 <1.0.0`、Node `^22.19.0 || >=24.0.0` 及 package.json 声明的宿主服务。声明范围不代表所有版本组合都已实测。通过 DSH 插件管理器安装已经核验的发布包；首次安装建议先在独立 profile 中试用：
 
 ```powershell
-& 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd' plugin --profile wh-trial add 'dsh-auto-memory-wh@1.0.4' --ignore-scripts
+& 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd' plugin --profile wh-trial add 'dsh-auto-memory-wh@1.2.0' --ignore-scripts
 ```
 
 请根据实际安装位置调整 CLI 路径；安装到日常桌面配置时，将 `wh-trial` 换成对应的 profile 名称，通常为 `desktop`。

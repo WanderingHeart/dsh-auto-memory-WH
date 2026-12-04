@@ -200,7 +200,18 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     if (!config.consolidationRun) throw new ApiError('FEATURE_UNAVAILABLE', '当前宿主没有提供手动总结。', 400)
     const outcome = await config.consolidationRun(sessionId)
     if (!outcome.ok && outcome.reason === 'unknown-session') throw new ApiError('NOT_FOUND', '该会话已结束或没有可总结的内容。', 404)
-    return { ok: outcome.ok, reason: outcome.ok ? undefined : outcome.reason }
+    return outcome.ok
+      ? {
+          ok: true,
+          written: outcome.written,
+          ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}),
+          ...(outcome.skipDetail !== undefined ? { skipDetail: outcome.skipDetail } : {}),
+        }
+      : {
+          ok: false,
+          reason: outcome.reason,
+          ...(outcome.written !== undefined ? { written: outcome.written } : {}),
+        }
   })
   route('memory.read', 'GET', [...common, 'name'], async data => {
     const { scope, cwd } = scopeOf(data), record = await store.read(string(data.name, 64), scope, cwd)
