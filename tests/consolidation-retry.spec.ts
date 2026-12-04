@@ -26,7 +26,7 @@ import { prepareArcNarrative, writeArcNarrativeCache } from '../src/arc-narrativ
 type Handler = (...args: unknown[]) => unknown
 
 const diagnosticWarn = () => vi.fn((message: string) => {
-  if (message.includes('consolidation stopped on write error')) console.error(message)
+  if (message.includes('consolidation stopped on write error') && !message.includes('synthetic disk full')) console.error(message)
 })
 
 interface ScriptedStep {
