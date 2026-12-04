@@ -396,7 +396,8 @@ describe('consolidation truncation, retry, chunking and persistence (1.1.1-rc.3)
     expect(await store.list('user')).toHaveLength(0)
 
     // 重试：3 段全部完成，跨段重复去重后精确写入 2 条
-    expect(await handle.summarize('s-long' as never)).toEqual({ ok: true, written: 2 })
+    const retry = await handle.summarize('s-long' as never)
+    expect(retry, JSON.stringify(vi.mocked(ctx.logger.warn).mock.calls)).toEqual({ ok: true, written: 2 })
     expect(llm.calls).toHaveLength(5)
     expect((await store.list('user')).map(r => r.name).sort()).toEqual(['dotfiles-sync-script', 'keymap-layout-pref'])
 
