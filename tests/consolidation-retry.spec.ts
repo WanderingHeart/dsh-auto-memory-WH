@@ -25,6 +25,10 @@ import { prepareArcNarrative, writeArcNarrativeCache } from '../src/arc-narrativ
 
 type Handler = (...args: unknown[]) => unknown
 
+const diagnosticWarn = () => vi.fn((message: string) => {
+  if (message.includes('consolidation stopped on write error')) console.error(message)
+})
+
 interface ScriptedStep {
   finish: 'stop' | 'max-tokens' | 'error' | 'aborted'
   text?: string
@@ -120,7 +124,7 @@ describe('consolidation truncation, retry, chunking and persistence (1.1.1-rc.3)
     const ctx = {
       on: (name: string, handler: Handler) => { events.on(name, handler) },
       get: (name: string) => (name === 'llm' ? llm.llm : undefined),
-      logger: { info: vi.fn(), warn: vi.fn() },
+      logger: { info: vi.fn(), warn: diagnosticWarn() },
       effect: vi.fn(),
     } as unknown as Context
     const store = new MemoryStore(root)
@@ -182,7 +186,7 @@ describe('consolidation truncation, retry, chunking and persistence (1.1.1-rc.3)
     const ctx = {
       on: (name: string, handler: Handler) => { events.on(name, handler) },
       get: (name: string) => (name === 'llm' ? llm.llm : undefined),
-      logger: { info: vi.fn(), warn: vi.fn() },
+      logger: { info: vi.fn(), warn: diagnosticWarn() },
       effect: vi.fn(),
     } as unknown as Context
     const store = new MemoryStore(root)
@@ -238,7 +242,7 @@ describe('consolidation truncation, retry, chunking and persistence (1.1.1-rc.3)
     const ctx = {
       on: (name: string, handler: Handler) => { events.on(name, handler) },
       get: (name: string) => (name === 'llm' ? llm.llm : undefined),
-      logger: { info: vi.fn(), warn: vi.fn() },
+      logger: { info: vi.fn(), warn: diagnosticWarn() },
       effect: vi.fn(),
     } as unknown as Context
     const store = new MemoryStore(root)
@@ -294,7 +298,7 @@ describe('consolidation truncation, retry, chunking and persistence (1.1.1-rc.3)
     const ctx1 = {
       on: vi.fn(),
       get: (name: string) => (name === 'llm' ? llm1.llm : name === 'sessions' ? sessions : undefined),
-      logger: { info: vi.fn(), warn: vi.fn() },
+      logger: { info: vi.fn(), warn: diagnosticWarn() },
       effect: vi.fn(),
     } as unknown as Context
     const handle1 = registerConsolidation(ctx1, store, baseOptions(root, { autoSummarizeMaxTokens: 2048 }))
@@ -325,7 +329,7 @@ describe('consolidation truncation, retry, chunking and persistence (1.1.1-rc.3)
     const ctx2 = {
       on: vi.fn(),
       get: (name: string) => (name === 'llm' ? llm2.llm : name === 'sessions' ? sessions : undefined),
-      logger: { info: vi.fn(), warn: vi.fn() },
+      logger: { info: vi.fn(), warn: diagnosticWarn() },
       effect: vi.fn(),
     } as unknown as Context
     const handle2 = registerConsolidation(ctx2, store, baseOptions(root, { autoSummarizeMaxTokens: 4096 }))
@@ -347,7 +351,7 @@ describe('consolidation truncation, retry, chunking and persistence (1.1.1-rc.3)
     const ctx3 = {
       on: vi.fn(),
       get: (name: string) => (name === 'llm' ? llm3.llm : name === 'sessions' ? sessions : undefined),
-      logger: { info: vi.fn(), warn: vi.fn() },
+      logger: { info: vi.fn(), warn: diagnosticWarn() },
       effect: vi.fn(),
     } as unknown as Context
     const handle3 = registerConsolidation(ctx3, store, baseOptions(root, { autoSummarizeMaxTokens: 4096 }))
@@ -374,7 +378,7 @@ describe('consolidation truncation, retry, chunking and persistence (1.1.1-rc.3)
     const ctx = {
       on: (name: string, handler: Handler) => { events.on(name, handler) },
       get: (name: string) => (name === 'llm' ? llm.llm : undefined),
-      logger: { info: vi.fn(), warn: vi.fn() },
+      logger: { info: vi.fn(), warn: diagnosticWarn() },
       effect: vi.fn(),
     } as unknown as Context
     const store = new MemoryStore(root)
