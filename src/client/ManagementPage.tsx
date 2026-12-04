@@ -125,6 +125,54 @@ function pageSizeForHeight(height: number, current?: number): number {
   return next
 }
 const exclusionLabels: Record<string, string> = { ...statusLabels, disabled: '已静音', stale: '已过期', budget: '超过预算' }
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+}
+
+/**
+ * 视图切换或浮层/抽屉关闭时生成纯视觉退场快照层，播放真实淡出动画：
+ * 剥离 role/aria-label/id 并设 aria-hidden="true" 与 pointer-events:none，
+ * 不阻塞后续点击，也不干扰无障碍树与自动化测试断言。
+ */
+function spawnFadeOutGhost(
+  source: HTMLElement | null,
+  variant: 'drawer' | 'popover',
+  host: HTMLElement | null,
+  fixed = false,
+): boolean {
+  if (!source || !host || prefersReducedMotion()) return false
+  const rect = source.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return false
+  const hostRect = fixed ? { left: 0, top: 0 } : host.getBoundingClientRect()
+  const parent = fixed ? document.body : host
+  // 清理同类型未播完的旧退场层，避免快速连续关闭时产生多层重影
+  for (const stale of Array.from(parent.querySelectorAll(`.dam-wh-fade-ghost--${variant}`))) stale.remove()
+  const clone = source.cloneNode(true) as HTMLElement
+  const scrub = (node: Element): void => {
+    node.removeAttribute('id')
+    node.removeAttribute('role')
+    node.removeAttribute('aria-label')
+    node.removeAttribute('aria-labelledby')
+    node.removeAttribute('tabindex')
+    for (const child of Array.from(node.children)) scrub(child)
+  }
+  scrub(clone)
+  clone.setAttribute('aria-hidden', 'true')
+  clone.classList.add('dam-wh-fade-ghost', `dam-wh-fade-ghost--${variant}`)
+  if (fixed) clone.classList.add('dam-wh-fade-ghost--fixed')
+  clone.style.left = `${rect.left - hostRect.left}px`
+  clone.style.top = `${rect.top - hostRect.top}px`
+  clone.style.width = `${rect.width}px`
+  clone.style.height = `${rect.height}px`
+  clone.style.right = 'auto'
+  clone.style.bottom = 'auto'
+  parent.appendChild(clone)
+  const remove = (): void => { clone.remove() }
+  clone.addEventListener('animationend', remove, { once: true })
+  window.setTimeout(remove, 180)
+  return true
+}
+
 function message(error: unknown): string {
   if (error instanceof TypeError && /fetch|network/i.test(error.message)) return '连接中断，请保留草稿并在恢复连接后重试。'
   return error instanceof Error ? error.message : '操作失败，请重试。'
@@ -528,6 +576,8 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const [displayedOffset, setDisplayedOffset] = useState(0)
   const [renderCount, setRenderCount] = useState(pageSize)
   const rootRef = useRef<HTMLDivElement>(null)
+  const shellRef = useRef<HTMLDivElement>(null)
+  const viewStageRef = useRef<HTMLDivElement>(null)
   const listCacheRef = useRef(new Map<string, ListResult>())
   const prefetchingRef = useRef(new Map<string, Promise<ListResult>>())
   const [data, setData] = useState<ListResult | null>(null)
@@ -579,6 +629,8 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const summaryRef = useRef<HTMLDetailsElement>(null)
   const transferInputRef = useRef<HTMLInputElement>(null)
   const drawerRef = useRef<HTMLElement>(null)
+  const editorRef = useRef<HTMLElement>(null)
+  const transferRef = useRef<HTMLElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   /** 面板相对容器右缘的偏移：让面板悬浮在设置菜单左侧，两者并列。 */
   const [drawerRight, setDrawerRight] = useState(404)
@@ -596,6 +648,32 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const visibleRecords = graphPick
     ? data?.records.filter(record => rowKey(record) === `${graphPick.sourceId ?? graphPick.scope}:${graphPick.name}`) ?? []
     : data?.records.slice(Math.max(0, displayedOffset - data.offset), Math.max(0, displayedOffset - data.offset) + renderCount) ?? []
+  const fadeDrawer = useCallback((): boolean => {
+    return spawnFadeOutGhost(drawerRef.current, 'drawer', shellRef.current)
+  }, [])
+  const fadePopover = useCallback((el: HTMLElement | null, fixed = false): void => {
+    spawnFadeOutGhost(el, 'popover', shellRef.current, fixed)
+  }, [])
+  const closePanel = useCallback((): void => {
+    fadeDrawer()
+    setPanel(null)
+  }, [fadeDrawer])
+  const closeHistory = useCallback((): void => {
+    fadePopover(historyRef.current, true)
+    setHistoryOpen(false)
+  }, [fadePopover])
+  const closeMerge = useCallback((): void => {
+    for (const node of Array.from(viewStageRef.current?.querySelectorAll<HTMLElement>('.dam-wh-merge') ?? [])) {
+      fadePopover(node)
+    }
+    setMergeRows(null)
+    setMergePick([])
+    setAutoMerge(null)
+  }, [fadePopover])
+  const closeTransferPlan = useCallback((): void => {
+    fadePopover(transferRef.current)
+    setTransferPlan(null)
+  }, [fadePopover])
   const closeGraphRecord = (returnToGraph: boolean): void => {
     setGraphPick(null)
     setDraft(null)
@@ -611,7 +689,11 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     }
   }
   const cancelDraft = (): void => {
-    if (draft?.expectedRevision === null && draftReturnToGraph) setGraphOpen(true)
+    if (draft?.expectedRevision === null && draftReturnToGraph) {
+      setGraphOpen(true)
+    } else {
+      fadePopover(editorRef.current)
+    }
     setDraft(null)
     setRelated(null)
   }
@@ -661,11 +743,11 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     historyRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
     const outside = (event: MouseEvent): void => {
       const node = event.target as Node
-      if (!historyRef.current?.contains(node) && !historyButtonRef.current?.contains(node)) setHistoryOpen(false)
+      if (!historyRef.current?.contains(node) && !historyButtonRef.current?.contains(node)) closeHistory()
     }
     document.addEventListener('mousedown', outside)
     return () => document.removeEventListener('mousedown', outside)
-  }, [historyOpen])
+  }, [historyOpen, closeHistory])
   // v0.6.1:质量体检结果按记录名并入列表,每条下面直接显示,不必再翻到底部
   const qualityIssues = new Map((quality?.records ?? []).map(record => [record.name, record.issues]))
   const reload = useCallback(() => { listCacheRef.current.clear(); setRefresh(n => n + 1) }, [])
@@ -692,47 +774,53 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       // 先收起所有不包含点击目标的 details，避免两个浮层叠在一起。
       for (const menu of Array.from(document.querySelectorAll<HTMLDetailsElement>('details.dam-wh-filter[open]'))) {
         if (menu.contains(node)) continue
+        fadePopover(menu.querySelector<HTMLElement>('.dam-wh-filter-menu'))
         menu.removeAttribute('open')
         if (menu === filterRef.current) setFilterOpen(false)
         if (menu === summaryRef.current) setSummaryOpen(false)
       }
       if (inSettings || inDrawer) return
       if (settings?.open) {
+        fadePopover(settings.querySelector<HTMLElement>('.dam-wh-settings-menu'))
         settings.removeAttribute('open')
         setSettingsOpen(false)
       }
-      setPanel(null)
+      if (drawerRef.current) closePanel()
+      else setPanel(null)
     }
     document.addEventListener('mousedown', onPointerDown)
     return () => { document.removeEventListener('mousedown', onPointerDown) }
-  }, [])
+  }, [closePanel, fadePopover])
   /** v0.8.9：Esc 依次收起打开的新建/重复与合并/筛选/搜索/设置/面板。 */
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
-      if (historyOpen) { setHistoryOpen(false); historyButtonRef.current?.focus(); return }
+      if (historyOpen) { closeHistory(); historyButtonRef.current?.focus(); return }
       if (draft) cancelDraft()
-      if (mergeRows) { setMergeRows(null); setMergePick([]); setAutoMerge(null) }
+      if (mergeRows) closeMerge()
       if (status) setStatus('')
       if (type) setType('')
       if (searchOpen) setSearchOpen(false)
       if (settingsOpen) {
+        fadePopover(settingsRef.current?.querySelector<HTMLElement>('.dam-wh-settings-menu') ?? null)
         settingsRef.current?.removeAttribute('open')
         setSettingsOpen(false)
       }
       if (filterOpen) {
+        fadePopover(filterRef.current?.querySelector<HTMLElement>('.dam-wh-filter-menu') ?? null)
         filterRef.current?.removeAttribute('open')
         setFilterOpen(false)
       }
       if (summaryOpen) {
+        fadePopover(summaryRef.current?.querySelector<HTMLElement>('.dam-wh-filter-menu') ?? null)
         summaryRef.current?.removeAttribute('open')
         setSummaryOpen(false)
       }
-      if (panel) setPanel(null)
+      if (panel) closePanel()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown) }
-  }, [historyOpen, draft, draftReturnToGraph, mergeRows, status, type, searchOpen, settingsOpen, filterOpen, summaryOpen, panel])
+  }, [historyOpen, closeHistory, closePanel, closeMerge, fadePopover, draft, draftReturnToGraph, mergeRows, status, type, searchOpen, settingsOpen, filterOpen, summaryOpen, panel])
   useEffect(() => {
     if (draft && !editorWasOpenRef.current) editorFocusPendingRef.current = true
     if (!draft && editorWasOpenRef.current) {
@@ -859,7 +947,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     await act(async () => {
       const result = await request('import.apply', { ...target, package: transferPlan.pkg, approvedChecksum: transferPlan.plan.checksum, onConflict: transferChoice }, 'POST') as { created: string[]; updated: string[]; skipped: string[]; conflicts: string[]; forked: string[] }
       setTransferNote(`导入完成：新增 ${result.created.length}、更新 ${result.updated.length}、跳过 ${result.skipped.length}、保留双方 ${result.forked.length}`)
-      setTransferPlan(null)
+      closeTransferPlan()
     })
   }
   const edit = (row: Row): void => { rememberFocus(); setRelated(null); void act(async () => {
@@ -875,6 +963,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   }, false) }
   const save = (): void => { if (!draft) return; const current = draft; saveFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; void act(async () => {
     await request('memory.write', { scope: current.scope, ...(current.sourceId ? { sourceId: current.sourceId } : {}), name: current.row.name, title: current.row.title ?? '', description: current.row.description, type: current.row.type, body: current.body, expectedRevision: current.expectedRevision }, 'POST')
+    fadePopover(editorRef.current)
     setDraft(null)
   }) }
   const changeDraft = (patch: Partial<Row>): void => setDraft(previous => previous ? { ...previous, row: { ...previous.row, ...patch } } : null)
@@ -917,7 +1006,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     setSummaryOpen(open)
     if (open) void loadSummarySessions()
   }}>
-    <summary className="dam-wh-btn">总结{summaryRunning ? ' · 进行中' : ''}</summary>
+    <summary className="dam-wh-btn" onClick={() => { if (summaryRef.current?.open) fadePopover(summaryRef.current.querySelector<HTMLElement>('.dam-wh-filter-menu')) }}>总结{summaryRunning ? ' · 进行中' : ''}</summary>
     <div className="dam-wh-filter-menu dam-wh-summary-menu" role="group" aria-label="选择要总结的会话">
       <div className="dam-wh-summary-head">
         <p className="dam-wh-note">选一个最近活跃的会话，立即把尚未摘要的对话整理成记忆。</p>
@@ -934,7 +1023,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     </div>
   </details> : null
   const editor = draft ? (
-    <section aria-label="记忆编辑器" className="dam-wh-group dam-wh-editor">
+    <section ref={editorRef} aria-label="记忆编辑器" className="dam-wh-group dam-wh-editor">
     <h2>编辑</h2>
     <label className="dam-wh-editor-field">名称 <input className="dam-wh-input" aria-label="记忆名称" disabled={draft.expectedRevision !== null || busy} value={draft.row.name} maxLength={64} onChange={e => changeDraft({ name: e.target.value })} /></label>
     <label className="dam-wh-editor-field">标题 <input className="dam-wh-input" ref={titleInputRef} aria-label="记忆标题" disabled={busy} value={draft.row.title ?? ''} maxLength={160} onChange={e => changeDraft({ title: e.target.value })} /></label>
@@ -962,7 +1051,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       if (file) void loadTransferFile(file)
     }}>
     {dragging && <div className="dam-wh-dropzone" aria-hidden="true">松开以预演导入 JSON 包</div>}
-    <div className="dam-wh-shell">
+    <div ref={shellRef} className="dam-wh-shell">
     <header className="dam-wh-header"><h1 className="dam-wh-title">{t('title')}</h1>
     <div className="dam-wh-header-actions">
       <label className={searchOpen ? 'dam-wh-search dam-wh-search--open' : 'dam-wh-search'}>
@@ -971,7 +1060,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       <button className="dam-wh-icon-btn" aria-label="搜索" title="搜索" onClick={() => { setSearchOpen(open => { const next = !open; if (next) setTimeout(() => searchInputRef.current?.focus(), 0); return next }) }}><SearchIcon /></button>
       <button ref={refreshButtonRef} className="dam-wh-icon-btn" aria-label="刷新" title="刷新" onClick={reload} disabled={busy}><span key={refresh} className={refresh > 0 ? 'dam-wh-refresh-turn' : undefined}><RefreshIcon /></span></button>
       <details className="dam-wh-settings" ref={settingsRef} onToggle={event => setSettingsOpen((event.target as HTMLDetailsElement).open)}>
-        <summary className="dam-wh-icon-btn" aria-label="设置" title="设置"><GearIcon /></summary>
+        <summary className="dam-wh-icon-btn" aria-label="设置" title="设置" onClick={() => { if (settingsRef.current?.open) { fadePopover(settingsRef.current.querySelector<HTMLElement>('.dam-wh-settings-menu')); if (panel) closePanel() } }}><GearIcon /></summary>
         <div className="dam-wh-settings-menu" role="group" aria-label="设置菜单">
           <button className="dam-wh-btn" disabled={busy} onClick={() => openPanel('storage')}>存储</button>
           <button className="dam-wh-btn" disabled={busy} onClick={() => openPanel('archive')}>查看归档</button>
@@ -996,7 +1085,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         </div>
       </details>
     </div></header>
-    {transferPlan && <section className="dam-wh-transfer" aria-label="导入预览">
+    {transferPlan && <section ref={transferRef} className="dam-wh-transfer" aria-label="导入预览">
       <h2>导入预览</h2>
       <p className="dam-wh-note">文件 {formatBytes(transferPlan.bytes)} · {transferPlan.records} 条记录 · 校验和 {transferPlan.plan.checksum.slice(0, 8)} · 新增 {transferPlan.plan.creates.length} · 更新 {transferPlan.plan.updates.length} · 相同 {transferPlan.plan.skipped.length} · 冲突 {transferPlan.plan.conflicts.length}</p>
       {transferPlan.plan.conflicts.length > 0 && <div className="dam-wh-transfer-conflicts">
@@ -1006,13 +1095,14 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       </div>}
       <div className="dam-wh-toolbar">
         <button className="dam-wh-btn dam-wh-btn-primary" disabled={busy} onClick={() => void applyTransfer()}>应用导入</button>
-        <button className="dam-wh-btn" disabled={busy} onClick={() => setTransferPlan(null)}>取消</button>
+        <button className="dam-wh-btn" disabled={busy} onClick={closeTransferPlan}>取消</button>
       </div>
     </section>}
     {transferNote && <p role="status" className="dam-wh-note">{transferNote}</p>}
     {mergeNote && <p role="status" className="dam-wh-note">{mergeNote}</p>}
     {error && <div role="alert" className="dam-wh-evidence">{error} {draft && '未保存的草稿仍保留，请不要关闭编辑器。'}</div>}
     {loading && !data && <p role="status">正在读取…</p>}
+    <div ref={viewStageRef} className="dam-wh-view-stage">
     {graphPick && <div className="dam-wh-toolbar" aria-label="记忆导航">
       <button className="dam-wh-btn" disabled={busy || !!draft} onClick={() => closeGraphRecord(true)}>返回关系图</button>
       <button className="dam-wh-btn" disabled={busy || !!draft} onClick={() => closeGraphRecord(false)}>返回完整记忆</button>
@@ -1048,7 +1138,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         }}>{draft && draft.expectedRevision === null ? '新增：取消' : '新建'}</button>
         {renderSummaryMenu()}
         {features.merge && <button className="dam-wh-btn" disabled={busy} onClick={() => {
-          if (mergeRows) { setMergeRows(null); setMergePick([]); setAutoMerge(null); setMergeNote(''); return }
+          if (mergeRows) { closeMerge(); setMergeNote(''); return }
           void act(async () => {
           setMergeNote('')
           const [duplicateView, mergeView, autoView] = await Promise.all([
@@ -1064,7 +1154,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
           setMergeRows(rows)
           setMergePick(rows.filter(row => row.similarity >= 0.8).map(row => row.key))
         }, false) }}>{mergeRows ? '重复与合并：收起' : '重复与合并'}</button>}
-        <details className="dam-wh-filter" ref={filterRef} onToggle={event => setFilterOpen((event.target as HTMLDetailsElement).open)}><summary className="dam-wh-btn">筛选{type ? ' · 已启用' : ''}</summary>
+        <details className="dam-wh-filter" ref={filterRef} onToggle={event => setFilterOpen((event.target as HTMLDetailsElement).open)}><summary className="dam-wh-btn" onClick={() => { if (filterRef.current?.open) fadePopover(filterRef.current.querySelector<HTMLElement>('.dam-wh-filter-menu')) }}>筛选{type ? ' · 已启用' : ''}</summary>
           <div className="dam-wh-filter-menu">
             <label><span className="dam-wh-visually-hidden">类型</span><select aria-label="筛选类型" value={type} onChange={event => { setType(event.target.value); setOffset(0) }}><option value="">全部类型</option>{MEMORY_TYPE_OPTIONS.map(t => <option key={t} value={t}>{typeLabels[t] ?? t}</option>)}</select></label>
             {type && <button className="dam-wh-btn" disabled={busy} onClick={() => { setType(''); setOffset(0) }}>清除筛选</button>}
@@ -1131,9 +1221,9 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
             setAutoMerge(next)
           }) }}>合并这一组</button>
         </article>)}
-        <div className="dam-wh-history-heading"><h2>最近自动合并（可撤销）</h2><button ref={historyButtonRef} className="dam-wh-btn" aria-expanded={historyOpen} onClick={() => setHistoryOpen(open => !open)}>查看全部合并</button></div>
+        <div className="dam-wh-history-heading"><h2>最近自动合并（可撤销）</h2><button ref={historyButtonRef} className="dam-wh-btn" aria-expanded={historyOpen} onClick={() => { if (historyOpen) closeHistory(); else setHistoryOpen(true) }}>查看全部合并</button></div>
         {historyOpen && <div ref={historyRef} role="dialog" aria-label="全部合并记忆" className="dam-wh-history-popup">
-          <div className="dam-wh-drawer-head"><h2>全部合并记忆</h2><button className="dam-wh-icon-btn" aria-label="关闭合并记录" onClick={() => { setHistoryOpen(false); historyButtonRef.current?.focus() }}>×</button></div>
+          <div className="dam-wh-drawer-head"><h2>全部合并记忆</h2><button className="dam-wh-icon-btn" aria-label="关闭合并记录" onClick={() => { closeHistory(); historyButtonRef.current?.focus() }}>×</button></div>
           <p className="dam-wh-note">当前范围内的自动、手动及历史合并。旧记录可能缺少方式或撤销信息。</p>
           {historyError && <p role="alert">{historyError}</p>}
           {!history && !historyError && <p role="status">正在加载…</p>}
@@ -1167,7 +1257,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
           <p><span className="dam-wh-badge dam-wh-badge--cand">{statusLabels[row.status] ?? row.status}</span> {row.topic && <span className="dam-wh-badge">主题：{row.topic}</span>} {row.pinned && '置顶'} {row.supersededBy && `被 ${row.supersededBy} 取代`} {row.supersedes && `取代了 ${row.supersedes}`}</p>
           {row.scope !== 'project' && qualityIssues.get(row.name) && <ul className="dam-wh-note" aria-label={`${row.name} 的质量提示`}>{qualityIssues.get(row.name)!.map(item => <li key={item.code}>{item.severity === 'warn' ? '警告' : '提示'}：{item.message} {item.hint}</li>)}</ul>}
           <div className="dam-wh-toolbar">
-            <button className="dam-wh-btn" disabled={busy || (!!draft && rowKey(draft.row) !== rowKey(row))} onClick={() => { if (draft && rowKey(draft.row) === rowKey(row)) setDraft(null); else edit(row) }}>{draft && rowKey(draft.row) === rowKey(row) ? '查看 / 编辑：取消' : '查看 / 编辑'}</button>
+            <button className="dam-wh-btn" disabled={busy || (!!draft && rowKey(draft.row) !== rowKey(row))} onClick={() => { if (draft && rowKey(draft.row) === rowKey(row)) cancelDraft(); else edit(row) }}>{draft && rowKey(draft.row) === rowKey(row) ? '查看 / 编辑：取消' : '查看 / 编辑'}</button>
             <button className="dam-wh-btn" disabled={busy || data.storage.readOnly} onClick={() => { void act(async () => { await request('memory.patch', { ...rowTarget(row), name: row.name, expectedRevision: row.revision, pinned: !row.pinned }, 'POST') }) }}>{row.pinned ? '取消置顶' : '置顶'}</button>
             {deleting && rowKey(deleting) === rowKey(row) ? <>
               <span className="dam-wh-note">确认归档？内容可恢复。</span>
@@ -1180,9 +1270,10 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       {editor && draft && draft.expectedRevision !== null && !data.records.some(record => rowKey(record) === rowKey(draft!.row)) && <>{editor}</>}
       {!graphPick && <div className="dam-wh-toolbar"><button disabled={busy || loading || offset === 0} onClick={() => setOffset(n => Math.max(0, n - pageSize))}>上一页</button><span>第 {Math.floor(offset / pageSize) + 1} 页 / 共 {Math.max(1, Math.ceil(data.total / pageSize))} 页</span><button disabled={busy || loading || offset + pageSize >= data.total} onClick={() => setOffset(n => n + pageSize)}>下一页</button>{loading && <span className="dam-wh-note" role="status">正在载入下一组…</span>}</div>}
     </>}
+    </div>
     {panel && <aside ref={drawerRef} className="dam-wh-drawer" role="dialog" aria-label={panelLabels[panel]} style={{ right: drawerRight }}>
-      <div className="dam-wh-drawer-head"><h2>{panelLabels[panel]}</h2><button className="dam-wh-icon-btn" aria-label="关闭面板" title="关闭" onClick={() => setPanel(null)}>×</button></div>
-      <div className="dam-wh-drawer-body">
+      <div className="dam-wh-drawer-head"><h2>{panelLabels[panel]}</h2><button className="dam-wh-icon-btn" aria-label="关闭面板" title="关闭" onClick={closePanel}>×</button></div>
+      <div key={panel} className="dam-wh-drawer-body">
         {panel === 'storage' && data && <>
           <p>目录：<code>{data.storage.root}</code></p>
           <p>来源：{data.storage.rootSource ?? '插件配置'}；格式：{data.storage.formatVersion ?? '尚未初始化'}；{data.storage.readOnly ? `只读：${data.storage.reason}` : '可写'}</p>
@@ -1199,7 +1290,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
           {backupInfo && <p>自动备份：{backupInfo.enabled ? `每 ${backupInfo.intervalHours} 小时，保留 ${backupInfo.keep} 份` : '未开启'}{backupInfo.last ? `；最近 ${new Date(backupInfo.last.createdAt).toLocaleString()}（${backupInfo.last.files} 个文件）` : '；尚无备份'}</p>}
           <div className="dam-wh-toolbar"><button className="dam-wh-btn" disabled={busy || !features.autoBackup} onClick={() => { void act(async () => { const result = await request('backup.now', {}, 'POST') as { files: number }; setBackupNote(`已备份 ${result.files} 个文件`) }) }}>立即备份</button>{backupNote && <span className="dam-wh-note">{backupNote}</span>}</div>
         </>}
-        {panel === 'archive' && <section aria-label="归档记录"><p>归档仍保留正文；恢复不会覆盖同名新记录。</p>{archives === null && <p role="status">正在读取…</p>}{archives?.length === 0 && <p>暂无归档。</p>}{archives?.map(item => <p key={item.id}>{item.name} · {item.deletedAt} <button disabled={busy} onClick={() => { void act(async () => { await request('archive.restore', { ...target, id: item.id, expectedHash: item.hash }, 'POST'); setArchives(null) }) }}>恢复</button></p>)}</section>}
+        {panel === 'archive' && <section aria-label="归档记录"><p>归档仍保留正文；恢复不会覆盖同名新记录。</p>{archives === null && <p role="status">正在读取…</p>}{archives?.length === 0 && <p>暂无归档。</p>}{archives?.map(item => <p key={item.id}>{item.name} · {item.deletedAt} <button className="dam-wh-btn" disabled={busy} onClick={() => { void act(async () => { await request('archive.restore', { ...target, id: item.id, expectedHash: item.hash }, 'POST'); setArchives(null) }) }}>恢复</button></p>)}</section>}
         {panel === 'audit' && <section aria-label="组装审计">
           <p>选择会话后查看该项目最近 50 次组装尝试；名称列表只显示当前范围。字节数是当次完整片段的总量，不是 token 数。</p>
           {audit === null && <p role="status">正在读取…</p>}

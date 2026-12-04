@@ -1213,6 +1213,73 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     expect(PANEL_CSS).toContain('.dam-wh-search input{')
     expect(PANEL_CSS).toMatch(/\.dam-wh-search input\{[^}]*padding:7px 10px;/)
   })
+
+  it('defines smooth search collapse, crisp button micro-interactions, and drawer/popover fade transitions without sluggish view-switch fade', () => {
+    expect(PANEL_CSS).toMatch(/\.dam-wh-search\{[^}]*flex:0 0 auto;[^}]*width:0;[^}]*opacity:0;[^}]*transition:/)
+    expect(PANEL_CSS).toContain('.dam-wh-btn:hover:not(:disabled)')
+    expect(PANEL_CSS).toContain('.dam-wh-btn:active:not(:disabled)')
+    expect(PANEL_CSS).toContain('.dam-wh-icon-btn:hover:not(:disabled)')
+    expect(PANEL_CSS).toContain('.dam-wh-icon-btn:active:not(:disabled)')
+    expect(PANEL_CSS).toMatch(/\.dam-wh-settings-menu \.dam-wh-btn\{[^}]*border-color:transparent;/)
+    expect(PANEL_CSS).toMatch(/\.dam-wh-settings-menu \.dam-wh-btn:hover:not\(:disabled\)\{[^}]*background:var\(--dsw-alias-interactive-bg-hover[^}]*border-color:transparent;[^}]*transform:none;/)
+    expect(PANEL_CSS).not.toContain('@keyframes dam-wh-view-in')
+    expect(PANEL_CSS).not.toContain('@keyframes dam-wh-view-out')
+    expect(PANEL_CSS).toContain('@keyframes dam-wh-drawer-out')
+    expect(PANEL_CSS).toContain('@keyframes dam-wh-pop-in')
+    expect(PANEL_CSS).toContain('@keyframes dam-wh-pop-out')
+    expect(PANEL_CSS).toContain('@keyframes dam-wh-panel-fade')
+    expect(PANEL_CSS).toContain('@media (prefers-reduced-motion: reduce)')
+  })
+
+  it('switches main views immediately without fade ghosts while still fading out closed drawers and popovers unless reduced motion is requested', async () => {
+    await setup(undefined, [], zh, true)
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return {
+        x: 16, y: 24, top: 24, left: 16, bottom: 264, right: 416,
+        width: 400, height: 240, toJSON: () => ({}),
+      } as DOMRect
+    })
+    const originalMatchMedia = window.matchMedia
+    let reduced = false
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: reduced && query.includes('prefers-reduced-motion'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia
+    try {
+      expect(container.querySelector('.dam-wh-view-stage')).not.toBeNull()
+      await click('查看完整记忆')
+      expect(container.querySelector('.dam-wh-fade-ghost')).toBeNull()
+      expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+
+      const settingsSummary = container.querySelector('details.dam-wh-settings > summary') as HTMLElement
+      await act(async () => { settingsSummary.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      await click('存储')
+      await click('关闭面板')
+      expect(container.querySelector('[role="dialog"][aria-label="存储"]')).toBeNull()
+      const drawerGhost = container.querySelector('.dam-wh-fade-ghost--drawer')
+      expect(drawerGhost).not.toBeNull()
+      expect(drawerGhost?.getAttribute('aria-hidden')).toBe('true')
+      expect(drawerGhost?.getAttribute('role')).toBeNull()
+
+      await act(async () => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+      expect(container.querySelector('.dam-wh-fade-ghost--popover')).not.toBeNull()
+
+      for (const ghost of Array.from(container.querySelectorAll('.dam-wh-fade-ghost'))) ghost.remove()
+      reduced = true
+      await act(async () => { settingsSummary.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      await act(async () => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+      expect(container.querySelector('.dam-wh-fade-ghost')).toBeNull()
+    } finally {
+      rectSpy.mockRestore()
+      window.matchMedia = originalMatchMedia
+    }
+  })
 })
 
 describe('merge history popup (1.0.1)', () => {

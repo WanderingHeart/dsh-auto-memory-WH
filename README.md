@@ -4,7 +4,7 @@
 
 Persistent memory for DeepSeek Harness (DSH), derived from AskTheWay/dsh-auto-memory v1.3.0. The npm package is `dsh-auto-memory-wh`; upstream MIT attribution is preserved in [LICENSE](LICENSE), [UPSTREAM.md](UPSTREAM.md), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Current stable version: **1.0.4**.
+Current stable version: **1.2.0**.
 
 ## What it does
 
@@ -25,7 +25,7 @@ Version 1.0.4 explicitly accepts `0.2.2-rc.4` and `0.2.2-rc.5` host peers. Run `
 Prefer the DSH Desktop plugin manager. For an isolated CLI profile on the known Windows Desktop layout:
 
 ```powershell
-& 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd' plugin --profile wh-trial add 'dsh-auto-memory-wh@1.0.4' --ignore-scripts
+& 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd' plugin --profile wh-trial add 'dsh-auto-memory-wh@1.2.0' --ignore-scripts
 ```
 
 Use the embedded CLI that belongs to your Desktop installation and the profile actually used by that installation. Fully exit and restart DSH after changing plugins. Only one plugin that owns `memory_write`, `memory_read`, `memory_list`, `memory_search`, or `memory_delete` may be enabled in a profile; WH fails startup instead of silently replacing an existing owner.
