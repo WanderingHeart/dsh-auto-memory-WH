@@ -32,6 +32,7 @@ import {
 } from './relatedness.ts'
 import { buildArcView, scanArc } from './arc.ts'
 import { arcNarrativePrompt, parseArcNarrative, prepareArcNarrative, readArcNarrativeCache, writeArcNarrativeCache, type ArcNarrative } from './arc-narrative.ts'
+import { checkHostRequestAuth } from './compat.ts'
 
 const MEMORY_TYPES: MemoryType[] = ['user', 'feedback', 'project', 'reference']
 
@@ -120,10 +121,10 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
   function route(name: string, method: 'GET' | 'POST', allowed: string[], handler: (data: Record<string, unknown>) => Promise<unknown>): void {
     const dispose = connection!.fetch.register({ path: `${API_BASE}/${name}`, methods: [method], requestBody: 'buffered', fetch: async request => {
       try {
-        // Refuse an incompatible carrier instead of assuming localhost implies authorization.
-        if (typeof connection!.requestRejection !== 'function') throw new ApiError('INCOMPATIBLE_SCHEMA', '宿主认证接口尚不可用。', 503)
-        const denied = connection!.requestRejection(request)
-        if (denied) throw new ApiError('SCOPE_DENIED', '请求未通过宿主认证。', denied)
+        // 兼容 DSH 0.2.x (requestRejection) 与 0.3.x+ (admit) 宿主鉴权栅栏；缺失或异常一律 fail-closed。
+        const authResult = checkHostRequestAuth(connection, request)
+        if (authResult === 'unavailable') throw new ApiError('INCOMPATIBLE_SCHEMA', '宿主认证接口尚不可用。', 503)
+        if (authResult !== undefined) throw new ApiError('SCOPE_DENIED', '请求未通过宿主认证。', authResult)
         let data: Record<string, unknown>
         if (method === 'GET') data = Object.fromEntries(new URL(request.url).searchParams)
         else {
@@ -141,8 +142,9 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
         if (/NOT_FOUND/.test(String(error))) return json({ code: 'NOT_FOUND', error: '记录不存在。' }, 404)
         if (/writer lock|Storage busy|recovery/.test(String(error))) return json({ code: 'READ_ONLY', error: '存储忙碌或需要恢复，本次操作未确认完成。' }, 503)
         // 兜底不再完全静默:把真实异常写进宿主日志,面板只看到通用文案。
-        const logger = (ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
-        logger?.warn?.('[dsh-auto-memory-wh] management ' + name + ' failed: ' + (error instanceof Error ? (error.stack ?? error.message) : String(error)))
+        const rawLogger = (ctx as unknown as { logger?: ((scope: string) => { warn?: (message: string) => void }) | { warn?: (message: string) => void } }).logger
+        const loggerObj = typeof rawLogger === 'function' ? rawLogger.call(ctx, 'dsh-auto-memory-wh') : rawLogger
+        loggerObj?.warn?.('[dsh-auto-memory-wh] management ' + name + ' failed: ' + (error instanceof Error ? (error.stack ?? error.message) : String(error)))
         return json({ code: 'IO_ERROR', error: '操作失败。请检查存储状态；草稿应保留。' }, 400)
       }
     } })

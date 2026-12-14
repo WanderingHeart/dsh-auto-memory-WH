@@ -40,6 +40,23 @@ describe('WH management boundary', () => {
     expect((await call('memory.write', sample)).status).toBe(503)
     expect(await store.read('alpha', 'project', cwd)).toBeNull()
   })
+  it('supports DSH 0.3.x connection.admit authentication and fails closed on rejections or malformed responses', async () => {
+    routes = new Map()
+    const connection = {
+      admit: (r: Request) => {
+        if (r.headers.has('deny-401')) return { rejection: 401 }
+        if (r.headers.has('deny-403')) return { rejection: 403 }
+        if (r.headers.has('malformed')) return {}
+        return { peer: { principal: { kind: 'owner' } } }
+      },
+      fetch: { register: (route: { path: string; fetch: (r: Request) => Promise<Response> }) => { routes.set(route.path.split('/').pop()!, route.fetch); return () => {} } },
+    }
+    registerMemoryApi({ get: () => connection } as unknown as Context, store, root, { maxBytes: 4096, enableUserScope: true, resolveProject: id => ({ s1: cwd } as Record<string, string>)[id], listProjects: () => [{ id: 's1', cwd }] })
+    expect((await call('sessions.active', {}, 'GET')).status).toBe(200)
+    expect((await call('sessions.active', {}, 'GET', { 'deny-401': '1' })).status).toBe(401)
+    expect((await call('sessions.active', {}, 'GET', { 'deny-403': '1' })).status).toBe(403)
+    expect((await call('sessions.active', {}, 'GET', { malformed: '1' })).status).toBe(403)
+  })
   it('rejects unknown sessions, arbitrary cwd, status grants and retired bulk/import routes', async () => {
     expect((await call('memory.write', { ...sample, sessionId: 'unknown' })).status).toBe(403)
     expect((await call('memory.write', { ...sample, cwd: other })).status).toBe(400)

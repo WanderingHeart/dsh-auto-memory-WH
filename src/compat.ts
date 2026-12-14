@@ -51,9 +51,50 @@ export function inspectCapabilities(ctx: Context): CompatIssue[] {
   if (connection !== undefined) {
     const fetchShape = connection.fetch as Record<string, unknown> | undefined
     if (typeof fetchShape?.register !== 'function') note('connection.fetch.register', 'management API registration is unavailable')
-    if (typeof connection.requestRejection !== 'function') note('connection.requestRejection', 'host request authentication is unavailable')
+    if (!hasHostRequestAuth(connection)) note('connection.requestRejection', 'host request authentication is unavailable')
   }
   return issues
+}
+
+/**
+ * 检查宿主 connection 服务是否提供了受支持的请求鉴权入口：
+ * - DSH 0.1.x / 0.2.x: `connection.requestRejection(request)`
+ * - DSH 0.3.x+: `connection.admit(request)`
+ */
+export function hasHostRequestAuth(connection: unknown): boolean {
+  if (typeof connection !== 'object' || connection === null) return false
+  const record = connection as Record<string, unknown>
+  return typeof record.requestRejection === 'function' || typeof record.admit === 'function'
+}
+
+/**
+ * 通过宿主提供的鉴权栅栏校验单次管理 API 请求（fail-closed）：
+ * - 返回 `undefined` 表示认证通过；
+ * - 返回 HTTP 状态码（如 401/403/503）表示被拒绝；
+ * - 返回 `'unavailable'` 表示宿主未提供受支持的鉴权方法。
+ */
+export function checkHostRequestAuth(connection: unknown, request: Request): number | undefined | 'unavailable' {
+  if (typeof connection !== 'object' || connection === null) return 'unavailable'
+  const record = connection as {
+    requestRejection?: (req: Request) => unknown
+    admit?: (req: Request) => unknown
+  }
+  if (typeof record.requestRejection === 'function') {
+    const denied = record.requestRejection(request)
+    if (denied === undefined || denied === null || denied === false || denied === 0) return undefined
+    return typeof denied === 'number' ? denied : 403
+  }
+  if (typeof record.admit === 'function') {
+    const admission = record.admit(request)
+    if (typeof admission !== 'object' || admission === null) return 503
+    const result = admission as Record<string, unknown>
+    if ('rejection' in result) {
+      return typeof result.rejection === 'number' ? result.rejection : 403
+    }
+    if ('peer' in result && result.peer !== undefined && result.peer !== null) return undefined
+    return 403
+  }
+  return 'unavailable'
 }
 
 export interface CompatReport {
