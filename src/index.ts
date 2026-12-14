@@ -276,40 +276,52 @@ export function apply(ctx: Context, input: ConfigInput): void {
   // P2-2:Web 面板 API(宿主半路由)。connection 服务由 web-app 组合提供,
   // 加载顺序晚于本插件——用 inject 回调等待服务就绪再注册(非 web 组合永不回调)。
   // 回调使用框架给的 fiber ctx 注册,依赖消失时路由 effect 随作用域自动回收。
+  // DSH 0.3.x+ 下 connection.admit() 内部访问子服务 connection.authentication,
+  // 必须通过 inject 声明该依赖,同时保留 0.2.x (requestRejection) 的直接注册路径。
   ctx.inject(['connection'], fiberCtx => {
-    registerMemoryApi(fiberCtx, store, rootDir, {
-      maxBytes: config.maxBytes,
-      enableUserScope: config.enableUserScope,
-      resolveProject: sessionId => projectSessions.get(sessionId),
-      listProjects: () => [...projectSessions].map(([id, cwd]) => ({ id, cwd })),
-      staleAfterDays: config.staleAfterDays,
-      rootSource: config.memoryDir ? 'explicit memoryDir' : 'isolated WH default',
-      auditMaxBytes: config.auditMaxBytes,
-      auditRetentionDays: config.auditRetentionDays,
-      scheduleStatus: () => ({ available: getSchedule() !== undefined, mapped: 0 }),
-      notifyWhale: config.notifyWhale,
-      dueReminders,
-      recentCompletions: () => completions.pending(),
-      consolidation: () => consolidation.stats(),
-      consolidationSessions: limit => consolidation.recent(limit),
-      consolidationRun: sessionId => consolidation.summarize(sessionId as Parameters<typeof consolidation.summarize>[0]),
-      arcModelRoute: () => consolidation.arcModelRoute(),
-    consolidationDiagnostics: () => consolidation.diagnostics(),
-      autoMerge: {
-        scan: (scope, cwd) => autoMerger.scan(scope, cwd),
-        apply: (plan, scope, cwd) => autoMerger.apply(plan, scope, cwd),
-        list: () => autoMerger.list(),
-        undo: id => autoMerger.undo(id),
-      },
-      notifyDone: config.notifyDone,
-      notifyDoneMinSeconds: config.notifyDoneMinSeconds,
-      indexUsage: async cwd => {
-        const detail = await renderMemoryIndexDetailAsync(store, config, cwd)
-        return { bytes: detail.textBytes, budget: config.maxBytes, excluded: detail.excluded }
-      },
-      autoBackup: { enabled: config.autoBackup && features.autoBackup, intervalHours: config.autoBackupIntervalHours, keep: config.autoBackupKeep },
-      legacyMemoryDir: join(resolveDshHome(), 'memory'),
-    })
+    const mountManagementApi = (apiCtx: Context): void => {
+      registerMemoryApi(apiCtx, store, rootDir, {
+        maxBytes: config.maxBytes,
+        enableUserScope: config.enableUserScope,
+        resolveProject: sessionId => projectSessions.get(sessionId),
+        listProjects: () => [...projectSessions].map(([id, cwd]) => ({ id, cwd })),
+        staleAfterDays: config.staleAfterDays,
+        rootSource: config.memoryDir ? 'explicit memoryDir' : 'isolated WH default',
+        auditMaxBytes: config.auditMaxBytes,
+        auditRetentionDays: config.auditRetentionDays,
+        scheduleStatus: () => ({ available: getSchedule() !== undefined, mapped: 0 }),
+        notifyWhale: config.notifyWhale,
+        dueReminders,
+        recentCompletions: () => completions.pending(),
+        consolidation: () => consolidation.stats(),
+        consolidationSessions: limit => consolidation.recent(limit),
+        consolidationRun: sessionId => consolidation.summarize(sessionId as Parameters<typeof consolidation.summarize>[0]),
+        arcModelRoute: () => consolidation.arcModelRoute(),
+        consolidationDiagnostics: () => consolidation.diagnostics(),
+        autoMerge: {
+          scan: (scope, cwd) => autoMerger.scan(scope, cwd),
+          apply: (plan, scope, cwd) => autoMerger.apply(plan, scope, cwd),
+          list: () => autoMerger.list(),
+          undo: id => autoMerger.undo(id),
+        },
+        notifyDone: config.notifyDone,
+        notifyDoneMinSeconds: config.notifyDoneMinSeconds,
+        indexUsage: async cwd => {
+          const detail = await renderMemoryIndexDetailAsync(store, config, cwd)
+          return { bytes: detail.textBytes, budget: config.maxBytes, excluded: detail.excluded }
+        },
+        autoBackup: { enabled: config.autoBackup && features.autoBackup, intervalHours: config.autoBackupIntervalHours, keep: config.autoBackupKeep },
+        legacyMemoryDir: join(resolveDshHome(), 'memory'),
+      })
+    }
+    const connShape = fiberCtx.get('connection') as { requestRejection?: unknown; admit?: unknown } | undefined
+    if (typeof connShape?.requestRejection !== 'function' && typeof connShape?.admit === 'function') {
+      fiberCtx.inject(['connection', 'connection.authentication'] as unknown as ['connection'], authCtx => {
+        mountManagementApi(authCtx)
+      })
+    } else {
+      mountManagementApi(fiberCtx)
+    }
   })
 
   // v0.2.0:非离线自动备份(尽力而为)。写入是逐文件原子的,但跨文件不保证同一时刻;

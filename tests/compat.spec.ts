@@ -24,6 +24,13 @@ describe('host capability self-check', () => {
     expect(issues).toEqual([])
   })
 
+  it('accepts a DSH 0.3.x host that exposes connection.admit instead of requestRejection', () => {
+    const issues = inspectCapabilities(fakeContext({
+      connection: { fetch: { register() {} }, admit: () => ({ peer: { id: 'owner' } }) },
+    }))
+    expect(issues).toEqual([])
+  })
+
   it('reports a renamed tools.register', () => {
     const issues = inspectCapabilities(fakeContext({ tools: { get: () => undefined } }))
     expect(issues.map(issue => issue.capability)).toContain('tools.register')

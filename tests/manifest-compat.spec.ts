@@ -74,11 +74,11 @@ describe('declared DSH compatibility window', () => {
     expect(range).toMatch(/^>=0\.2\.1-rc\.5 <\d+\.\d+\.\d+$/)
   })
 
-  it.each(['0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5'])('admits host %s', version => {
+  it.each(['0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.2'])('admits host %s', version => {
     expect(satisfies(version, range!)).toBe(true)
   })
 
-  it.each(['0.2.2-rc.4', '0.2.2-rc.5'])('declares %s on every DSH host-service peer', version => {
+  it.each(['0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.2'])('declares %s on every DSH host-service peer', version => {
     const hostPeers = Object.entries(manifest.peerDependencies).filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
     expect(hostPeers).toHaveLength(7)
     for (const [name, allowed] of hostPeers) expect(allowed.split(' || '), name).toContain(version)

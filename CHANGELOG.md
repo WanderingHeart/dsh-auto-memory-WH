@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.1] — 2026-12-14
+
+- Support DSH `0.3.x` host request authentication (`ctx.connection.admit(request)` with Cordis `connection.authentication` service injection) alongside legacy `ctx.connection.requestRejection(request)` in both startup capability self-check and management API routes, preserving strict fail-closed behavior.
+- Fix fallback warning logger invocation on Cordis function-style `ctx.logger(scope)` and add `0.3.0-rc.2` to all declared `@deepseek-ai/dsh-*` peer dependency ranges.
+
 ## [1.2.0] — 2026-12-04
 
 - **Reliable conversation summarization & retry mechanism**:
