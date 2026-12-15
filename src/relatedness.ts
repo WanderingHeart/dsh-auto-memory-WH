@@ -194,8 +194,17 @@ function graphScore(left: PreparedRelated, right: PreparedRelated, phraseFrequen
   // A single generic term must not join two otherwise unrelated memories.
   const signals = [title, description, body, titleDescription, titleBody, sharedTopic ? 15 : 0, anchor]
     .filter(points => points >= 2).length
+  // 全局个人画像（scope=user 且 type=user）天然共同描述同一位用户，即使主题拆分且措辞正交
+  // （如基本信息与项目经历），也保留一条克制的弱连线（22 分），避免个人核心档案沦为孤点；
+  // 绝不对 project/reference/feedback 放开，防止关系图沦为蜘蛛网。
+  const sharedUserProfile = left.record.scope === 'user'
+    && right.record.scope === 'user'
+    && left.record.type === 'user'
+    && right.record.type === 'user'
   // One unusually long shared name or several shorter phrases can bridge distinct topics.
-  if (!explicit && (evidence < 18 || (signals < 2 && sharedPhrases < 4))) return 0
+  if (!explicit && (evidence < 18 || (signals < 2 && sharedPhrases < 4))) {
+    return sharedUserProfile ? Math.max(22, evidence) : 0
+  }
   const context = (left.record.sameProject && right.record.sameProject ? 5 : 0)
     + (left.record.type === right.record.type ? 3 : 0)
   return Math.min(100, evidence + (explicit ? 40 : 0) + context)
