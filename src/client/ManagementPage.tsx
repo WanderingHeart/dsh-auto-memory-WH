@@ -585,29 +585,6 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
   }, [view, sources])
 
   useEffect(() => {
-    focusSourceRef.current = focusSource
-  }, [focusSource])
-
-  useEffect(() => {
-    if (!legendMoreOpen) return
-    const onPointerDown = (event: MouseEvent): void => {
-      if (!legendMoreRef.current?.contains(event.target as Node)) setLegendMoreOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        setLegendMoreOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [legendMoreOpen])
-
-  useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas || !view?.nodes.length) return
     const handleWheel = (event: WheelEvent): void => {
@@ -639,7 +616,7 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
     () => new Map(sources.filter(item => item.scope === 'project').map(item => [item.sourceId, item.label])),
     [sources],
   )
-  const { userLegend, inlineProjects, overflowProjects, allLegendItems } = useMemo(() => {
+  const { userLegend, inlineProjects, overflowProjects } = useMemo(() => {
     const counts = new Map<string, number>()
     for (const node of view?.nodes ?? []) {
       const key = node.scope === 'project' ? (node.sourceId ?? 'project') : 'user'
@@ -669,14 +646,14 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
       userLegend: userItem,
       inlineProjects: inline,
       overflowProjects: overflow,
-      allLegendItems: [...(userItem ? [userItem] : []), ...projectItems],
     }
   }, [sources, view, legendColorMap, labelBySourceId])
 
   const toggleFocusSource = (key: string): void => {
     setFocusSource(previous => previous === key ? null : key)
   }
-  const focusedInOverflow = focusSource !== null && overflowProjects.some(item => item.key === focusSource)
+  const focusedOverflowItem = focusSource !== null ? overflowProjects.find(item => item.key === focusSource) ?? null : null
+  const hasLegend = Boolean(userLegend) || inlineProjects.length > 0
   const hoveredColor = hovered ? scopeNodeColor(hovered.scope, hovered.sourceId, legendColorMap) : undefined
   const hoveredOrigin = hovered
     ? (hovered.scope === 'project'
@@ -688,7 +665,7 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
     <div className="dam-wh-toolbar">
       <strong>关系图</strong>
       <span className="dam-wh-note">{view ? `${view.edges.length} 条关联 · 阈值 ${view.thresholds.weak} 分` : '正在计算…'}</span>
-      {allLegendItems.length > 0 && <div className="dam-wh-graph-legend" aria-label="关系图颜色图例">
+      {hasLegend && <div className="dam-wh-graph-legend" aria-label="关系图颜色图例">
         {userLegend && <button
           type="button"
           className="dam-wh-legend-btn"
@@ -718,14 +695,18 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
             className="dam-wh-legend-btn"
             aria-label="展开更多项目图例"
             aria-expanded={legendMoreOpen}
-            aria-pressed={focusedInOverflow}
+            aria-pressed={focusedOverflowItem !== null}
+            data-dim={focusSource && !focusedOverflowItem ? '1' : undefined}
+            title={focusedOverflowItem ? `已聚焦 ${focusedOverflowItem.label}（${focusedOverflowItem.count} 条），点击切换或取消` : `查看其余 ${overflowProjects.length} 个项目`}
             onClick={() => setLegendMoreOpen(open => !open)}
           >
-            {focusedInOverflow && <i className="dam-wh-scope-dot" style={{ background: overflowProjects.find(item => item.key === focusSource)?.color }} aria-hidden="true" />}
-            <span>+{overflowProjects.length} 个项目</span>
+            {focusedOverflowItem ? <>
+              <i className="dam-wh-scope-dot" style={{ background: focusedOverflowItem.color }} aria-hidden="true" />
+              <span className="dam-wh-legend-label">{focusedOverflowItem.label}</span>
+            </> : <span>+{overflowProjects.length} 个项目</span>}
           </button>
-          {legendMoreOpen && <div role="menu" aria-label="全部项目图例" className="dam-wh-legend-popover">
-            {allLegendItems.map(item => <button
+          {legendMoreOpen && <div role="menu" aria-label="更多项目图例" className="dam-wh-legend-popover">
+            {overflowProjects.map(item => <button
               key={item.key}
               type="button"
               role="menuitemcheckbox"

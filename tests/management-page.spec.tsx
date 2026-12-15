@@ -1538,16 +1538,28 @@ describe('scope badges, quick source filtering, and summarize model selector (is
     await act(async () => { globalBtn.click() })
     expect(globalBtn.getAttribute('aria-pressed')).toBe('false')
 
-    // 展开溢出浮层并选择其中一个隐藏项目进行聚焦
+    // 展开溢出浮层：仅列出未在顶栏平铺的其余项目（不重复全局和前两个项目）
     const moreBtn = legend.querySelector<HTMLButtonElement>('[aria-label="展开更多项目图例"]')!
     await act(async () => { moreBtn.click() })
-    const popover = container.querySelector('[aria-label="全部项目图例"]')!
+    const popover = container.querySelector('[aria-label="更多项目图例"]')!
     expect(popover).not.toBeNull()
+    expect(popover.textContent).not.toContain('全局记忆')
+    expect(popover.textContent).not.toContain('项目 · alpha')
+    expect(popover.textContent).not.toContain('项目 · beta')
     expect(popover.textContent).toContain('项目 · gamma')
     expect(popover.textContent).toContain('项目 · delta')
     const gammaItem = Array.from(popover.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('项目 · gamma'))!
     await act(async () => { gammaItem.click() })
-    expect(container.querySelector('[aria-label="全部项目图例"]')).toBeNull()
+    expect(container.querySelector('[aria-label="更多项目图例"]')).toBeNull()
     expect(moreBtn.getAttribute('aria-pressed')).toBe('true')
+    // 选中溢出项目后，顶栏按钮直接显示该项目名称，再次取消后恢复 +2 个项目
+    expect(moreBtn.textContent).toContain('项目 · gamma')
+    expect(moreBtn.textContent).not.toContain('+2 个项目')
+
+    await act(async () => { moreBtn.click() })
+    const gammaAgain = Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="更多项目图例"] button')).find(b => b.textContent?.includes('项目 · gamma'))!
+    await act(async () => { gammaAgain.click() })
+    expect(moreBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(moreBtn.textContent).toContain('+2 个项目')
   })
 })
