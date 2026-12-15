@@ -44,6 +44,15 @@ import {
 } from './consolidation-stats.ts'
 import { collectInstructionDigest, INSTRUCTION_DIGEST_MAX_CHARS } from './instructions.ts'
 import { sha256 } from './storage-safety.ts'
+import {
+  normalizeSummarizeModelRef,
+  resolveEffectiveSummarizeStrategySync,
+  resolveSummarizeModelState,
+  verifyExplicitSummarizeModel,
+  writeSettingsSummarizeModel,
+  type SummarizeModelRef,
+  type SummarizeModelSelectionState,
+} from './summarize-model.ts'
 import type { MemoryEvidence, MemoryRecord, MemoryScope, MemoryStatus, MemoryType } from './types.ts'
 
 // dsh-subagent 在 AgentOptions 上声明的字段(此处同样声明合并,不引入对
@@ -88,6 +97,10 @@ export interface ConsolidationOptions {
   minImportance: number
   /** v1.1.1-rc.3:记忆根目录(可选);传入时把运行诊断与会话进度持久化到 `.wh-consolidation-runs.json`。 */
   persistenceRoot?: string
+  /** 可选：插件 Config 指定的总结模型 provider（与 autoSummarizeModel 配套使用）。 */
+  autoSummarizeProvider?: string
+  /** 可选：插件 Config 指定的总结模型 ID（与 autoSummarizeProvider 配套使用）。 */
+  autoSummarizeModel?: string
 }
 
 /** 一条固化候选(LLM 输出的一个元素,sanitize 前)。 */
@@ -780,6 +793,7 @@ export type ConsolidationRunOutcome =
         | 'nothing-new'
         | 'unknown-session'
         | 'llm-unavailable'
+        | 'configured-model-unavailable'
         | 'llm-error'
         | 'aborted'
         | 'truncated'
@@ -789,6 +803,8 @@ export type ConsolidationRunOutcome =
         | 'partial-write-failed'
         | 'retry-suppressed'
       written?: number
+      /** 当显式指定的总结模型不可用时，附带其 `provider/model` 标识供界面精准提示。 */
+      model?: string
     }
 
 /** 面板空状态用的进程内诊断计数(不含对话内容)。 */
@@ -826,11 +842,19 @@ export interface ConsolidationHandle {
   diagnostics: () => ConsolidationDiagnostics
   /** 人物弧光手动整理使用的当前模型路由；不触发会话总结。 */
   arcModelRoute: () => { provider: string; model: string; sessionId: string } | undefined
+  /** 读取总结用模型配置状态与宿主当前可用模型目录。 */
+  summarizeModelState: () => Promise<SummarizeModelSelectionState>
+  /** 更新并持久化总结用模型覆盖到 `settings.json`（传入 null 恢复默认）。 */
+  setSummarizeModel: (selection: SummarizeModelRef | null) => Promise<SummarizeModelSelectionState>
 }
 
 export function registerConsolidation(ctx: Context, store: MemoryStore, options: ConsolidationOptions): ConsolidationHandle {
   const captures = new Map<string, SessionCapture>()
   const stats = new ConsolidationStats({ persistenceRoot: options.persistenceRoot })
+  const configModelSelection = normalizeSummarizeModelRef({
+    provider: options.autoSummarizeProvider,
+    model: options.autoSummarizeModel,
+  })
   // autoSummarize=false 时无固化,但仍保留 USER 捕获(#18 相关性截断的词集源,
   // 与固化开关解耦——注入侧的相关性不应依赖后台总结是否开启)
   const active = new Set<Promise<unknown>>()
@@ -933,18 +957,19 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
   }
 
   // 闲置、会话结束与手动触发共用的固化主体。
+  // sessionProvider / sessionModel 为当前会话自身路由（可能缺省，但若用户显式配置了总结模型则依然可运行）。
   const consolidate = async (
     sessionId: SessionId,
     cap: SessionCapture,
-    provider: string,
-    model: string,
+    sessionProvider: string | undefined,
+    sessionModel: string | undefined,
     cwd: string,
     trigger: ConsolidationTrigger,
   ): Promise<ConsolidationRunOutcome> => {
     if (running.has(sessionId)) return { ok: false, reason: 'busy' }
     running.add(sessionId)
     try {
-      return await consolidateOnce(sessionId, cap, provider, model, cwd, trigger)
+      return await consolidateOnce(sessionId, cap, sessionProvider, sessionModel, cwd, trigger)
     } finally {
       running.delete(sessionId)
     }
@@ -953,8 +978,8 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
   const consolidateOnce = async (
     sessionId: SessionId,
     cap: SessionCapture,
-    provider: string,
-    model: string,
+    sessionProvider: string | undefined,
+    sessionModel: string | undefined,
     cwd: string,
     trigger: ConsolidationTrigger,
   ): Promise<ConsolidationRunOutcome> => {
@@ -983,6 +1008,21 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     // 机会式获取 llm 服务:autoSummarize 部署(base)必有;无服务的组合(如测试栈)静默跳过
     const llm = ctx.get('llm')
     if (llm === undefined) return { ok: false, reason: 'llm-unavailable' }
+
+    // 决定本次固化使用的模型路由：面板 settings.json 覆盖 > 插件 Config 指定 > 跟随当前会话模型。
+    // 若用户显式指定了总结模型但该模型在当前宿主不可用，必须安全中止并提示，绝不偷偷回退到会话高价模型。
+    const strategy = resolveEffectiveSummarizeStrategySync(options.persistenceRoot, configModelSelection)
+    let provider: string
+    let model: string
+    if (strategy.source !== 'session' && strategy.provider && strategy.model) {
+      provider = strategy.provider
+      model = strategy.model
+    } else if (sessionProvider !== undefined && sessionModel !== undefined) {
+      provider = sessionProvider
+      model = sessionModel
+    } else {
+      return { ok: false, reason: 'llm-unavailable' }
+    }
 
     const fingerprint = transcriptFingerprint(lines)
     const modelKey = `${provider}/${model}`
@@ -1028,6 +1068,15 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
         skipped: extra.skipped ?? 0,
         ...(extra.skipDetail !== undefined ? { skipDetail: extra.skipDetail } : {}),
       })
+    }
+
+    if (strategy.source !== 'session') {
+      const check = await verifyExplicitSummarizeModel(ctx, { provider, model })
+      if (!check.available) {
+        ctx.logger.warn(`[dsh-auto-memory-wh] configured summarize model ${modelKey} is unavailable (${check.reason ?? 'unknown'}); refusing fallback to session model`)
+        recordFailure('model-unavailable', { reason: check.reason ?? 'configured-model-unavailable' })
+        return { ok: false, reason: 'configured-model-unavailable', model: modelKey }
+      }
     }
 
     try {
@@ -1174,20 +1223,26 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     active.add(tracked)
   }
 
+  /** 判断当前是否已显式指定总结模型（面板 settings.json 或插件 Config）。 */
+  const hasExplicitSummarizeModel = (): boolean =>
+    resolveEffectiveSummarizeStrategySync(options.persistenceRoot, configModelSelection).source !== 'session'
+
   /** 闲置到点:只在有未固化内容时真的调用模型;没有新内容就静默结束,等下次活动重新计时。 */
   const fireIdle = (sessionId: SessionId): void => {
     idleTimers.delete(sessionId)
     const cap = captures.get(sessionId)
     const route = resolveRoute(sessionId)
-    if (cap === undefined || route === undefined) return
+    if (cap === undefined) return
+    if (route === undefined && !hasExplicitSummarizeModel()) return
     if (remainingLines(sessionId, cap).length === 0) return
-    const cwd = route.cwd ?? cap.cwd
+    const cwd = route?.cwd ?? cap.cwd
     if (cwd === undefined) return
-    track(consolidate(sessionId, cap, route.provider, route.model, cwd, 'idle'))
+    track(consolidate(sessionId, cap, route?.provider, route?.model, cwd, 'idle'))
   }
 
   const scheduleIdle = (sessionId: SessionId): void => {
-    if (!options.autoSummarize || idleMs <= 0 || resolveRoute(sessionId) === undefined) return
+    if (!options.autoSummarize || idleMs <= 0) return
+    if (resolveRoute(sessionId) === undefined && !hasExplicitSummarizeModel()) return
     clearIdle(sessionId)
     const timer = setTimeout(() => { fireIdle(sessionId) }, idleMs)
     timer.unref?.()
@@ -1285,7 +1340,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     const provider = agent.options?.provider ?? route?.provider
     const model = agent.options?.model ?? route?.model
     const cwd = effectiveProjectCwd(ctx, agent.session) ?? cap.cwd
-    if (provider === undefined || model === undefined || cwd === undefined) {
+    if (cwd === undefined || ((provider === undefined || model === undefined) && !hasExplicitSummarizeModel())) {
       routes.delete(sessionId)
       return
     }
@@ -1433,8 +1488,9 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
         }
       }
     } else {
+      const hasExplicit = hasExplicitSummarizeModel()
       for (const [id, cap] of captures) {
-        if (resolveRoute(id) === undefined) continue
+        if (!hasExplicit && resolveRoute(id) === undefined) continue
         const pendingLines = remainingLines(id, cap)
         if (pendingLines.length === 0) continue
         const lastFailure = matchingFailureInfo(id, pendingLines)
@@ -1466,8 +1522,8 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
       const transcript = transcriptOf(live)
       if (transcript === undefined) return { ok: false, reason: 'nothing-new' }
       const route = resolveRoute(sessionId) ?? routeOf(live)
-      if (route === undefined) return { ok: false, reason: 'llm-unavailable' }
-      const cwd = route.cwd ?? transcript.cwd
+      if (route === undefined && !hasExplicitSummarizeModel()) return { ok: false, reason: 'llm-unavailable' }
+      const cwd = route?.cwd ?? transcript.cwd
       if (cwd === undefined) return { ok: false, reason: 'unknown-session' }
       const cap: SessionCapture = {
         cwd,
@@ -1476,14 +1532,14 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
         lastAt: transcript.lastAt,
         session: live,
       }
-      return consolidate(sessionId, cap, route.provider, route.model, cwd, 'manual')
+      return consolidate(sessionId, cap, route?.provider, route?.model, cwd, 'manual')
     }
     const cap = captures.get(sessionId)
     const route = resolveRoute(sessionId)
-    if (cap === undefined || route === undefined) return { ok: false, reason: 'unknown-session' }
-    const cwd = route.cwd ?? cap.cwd
+    if (cap === undefined || (route === undefined && !hasExplicitSummarizeModel())) return { ok: false, reason: 'unknown-session' }
+    const cwd = route?.cwd ?? cap.cwd
     if (cwd === undefined) return { ok: false, reason: 'unknown-session' }
-    return consolidate(sessionId, cap, route.provider, route.model, cwd, 'manual')
+    return consolidate(sessionId, cap, route?.provider, route?.model, cwd, 'manual')
   }
 
   const agentCount = (): number => {
@@ -1561,11 +1617,34 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
       captures.delete(sessionId)
       sessionRefs.delete(sessionId)
     },
-    stats: () => stats.snapshot(options.autoSummarize, options.autoSummarizeIdleMinutes),
+    stats: () => ({
+      ...stats.snapshot(options.autoSummarize, options.autoSummarizeIdleMinutes),
+      modelStrategy: resolveEffectiveSummarizeStrategySync(options.persistenceRoot, configModelSelection),
+    }),
     recent,
     summarize,
     diagnostics,
     arcModelRoute,
+    summarizeModelState: () => resolveSummarizeModelState(ctx, options.persistenceRoot, configModelSelection),
+    setSummarizeModel: async (selection: SummarizeModelRef | null) => {
+      if (options.persistenceRoot === undefined) {
+        throw new Error('READ_ONLY: 未配置持久化目录，无法保存总结模型设置。')
+      }
+      if (selection !== null) {
+        const normalized = normalizeSummarizeModelRef(selection)
+        if (normalized === null) {
+          throw new Error('INVALID_MODEL: 总结模型参数无效。')
+        }
+        const check = await verifyExplicitSummarizeModel(ctx, normalized)
+        if (!check.available) {
+          throw new Error(`MODEL_UNAVAILABLE: 所选模型 ${normalized.provider}/${normalized.model} 当前不可用。`)
+        }
+        await writeSettingsSummarizeModel(options.persistenceRoot, normalized)
+      } else {
+        await writeSettingsSummarizeModel(options.persistenceRoot, null)
+      }
+      return resolveSummarizeModelState(ctx, options.persistenceRoot, configModelSelection)
+    },
   }
 }
 

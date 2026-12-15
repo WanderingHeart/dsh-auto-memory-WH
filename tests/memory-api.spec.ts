@@ -276,3 +276,97 @@ describe('transfer routes', () => {
     expect((await store.read(forked.data.forked[0], 'project', cwd))?.body).toBe('wire body from another device')
   })
 })
+
+describe('scope metadata, source filtering, and summarize model routes (issue #10)', () => {
+  it('returns origin labels, disambiguated project sources, and filters by user / all projects / specific project', async () => {
+    const dupA = join(root, 'team-a', 'app')
+    const dupB = join(root, 'team-b', 'app')
+    await store.write({ name: 'global-pref', description: 'global preference', body: 'use Chinese', type: 'user', status: 'verified' }, 'user')
+    await store.write({ name: 'proj-a-note', description: 'project a fact', body: 'team a body', type: 'project', status: 'verified' }, 'project', dupA)
+    await store.write({ name: 'proj-b-note', description: 'project b fact', body: 'team b body', type: 'reference', status: 'verified' }, 'project', dupB)
+
+    const all = await call('groups.all', {}, 'GET')
+    expect(all.status).toBe(200)
+    expect(all.data.total).toBe(3)
+    expect(all.data.sources).toHaveLength(3)
+    const userSource = all.data.sources.find((s: { scope: string }) => s.scope === 'user')
+    expect(userSource).toMatchObject({ sourceId: 'user', scope: 'user', label: '全局记忆', count: 1 })
+    const projectLabels = all.data.sources.filter((s: { scope: string }) => s.scope === 'project').map((s: { label: string }) => s.label).sort()
+    expect(projectLabels).toEqual(['team-a/app', 'team-b/app'])
+
+    const globalRow = all.data.records.find((r: { name: string }) => r.name === 'global-pref')
+    expect(globalRow).toMatchObject({ scope: 'user', sourceId: 'user', origin: '全局记忆' })
+    expect(globalRow.originPath).toBeUndefined()
+    const projARow = all.data.records.find((r: { name: string }) => r.name === 'proj-a-note')
+    expect(projARow).toMatchObject({ scope: 'project', origin: 'team-a/app', originPath: dupA })
+
+    // 仅全局记忆
+    const onlyUser = await call('groups.all', { sourceId: 'user' }, 'GET')
+    expect(onlyUser.status).toBe(200)
+    expect(onlyUser.data.records.map((r: { name: string }) => r.name)).toEqual(['global-pref'])
+    // 筛选时 sources 列表仍保留全部来源及计数
+    expect(onlyUser.data.sources).toHaveLength(3)
+
+    // 全部项目记忆
+    const allProjects = await call('groups.all', { sourceId: 'project' }, 'GET')
+    expect(allProjects.status).toBe(200)
+    expect(allProjects.data.records.map((r: { name: string }) => r.name).sort()).toEqual(['proj-a-note', 'proj-b-note'])
+
+    // 指定具体项目
+    const onlyProjA = await call('groups.all', { sourceId: projARow.sourceId }, 'GET')
+    expect(onlyProjA.status).toBe(200)
+    expect(onlyProjA.data.records.map((r: { name: string }) => r.name)).toEqual(['proj-a-note'])
+  })
+
+  it('exposes consolidation.model, consolidation.modelSet, and modelState on consolidation.sessions', async () => {
+    let selected: { provider: string; model: string } | null = null
+    const buildState = () => ({
+      settingsSelection: selected,
+      configSelection: null,
+      effectiveSource: selected ? 'settings' as const : 'session' as const,
+      effectiveModel: selected,
+      availableModels: [{ provider: 'deepseek', providerName: 'DeepSeek', id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+      catalogAvailable: true,
+      effectiveModelAvailable: true,
+    })
+    routes = new Map()
+    const connection = {
+      requestRejection: () => undefined,
+      fetch: { register: (route: { path: string; fetch: (r: Request) => Promise<Response> }) => { routes.set(route.path.split('/').pop()!, route.fetch); return () => {} } },
+    }
+    registerMemoryApi({ get: () => connection } as unknown as Context, store, root, {
+      maxBytes: 4096,
+      enableUserScope: true,
+      consolidationSessions: () => [],
+      consolidationModelState: async () => buildState(),
+      consolidationModelSet: async next => {
+        if (next && next.model === 'bad-model') throw new Error('MODEL_UNAVAILABLE: 所选模型不可用。')
+        selected = next
+        return buildState()
+      },
+    })
+
+    const sessionsRes = await call('consolidation.sessions', { limit: '3' }, 'GET')
+    expect(sessionsRes.status).toBe(200)
+    expect(sessionsRes.data.modelState.effectiveSource).toBe('session')
+
+    const getRes = await call('consolidation.model', {}, 'GET')
+    expect(getRes.status).toBe(200)
+    expect(getRes.data.availableModels).toHaveLength(1)
+
+    // 只传 provider 不传 model 被拒绝
+    expect((await call('consolidation.modelSet', { provider: 'deepseek' })).status).toBe(400)
+    // 不可用模型被拒绝
+    expect((await call('consolidation.modelSet', { provider: 'deepseek', model: 'bad-model' })).status).toBe(400)
+
+    const setRes = await call('consolidation.modelSet', { provider: 'deepseek', model: 'deepseek-chat' })
+    expect(setRes.status).toBe(200)
+    expect(setRes.data.settingsSelection).toEqual({ provider: 'deepseek', model: 'deepseek-chat' })
+    expect(setRes.data.effectiveSource).toBe('settings')
+
+    const resetRes = await call('consolidation.modelSet', { provider: null, model: null })
+    expect(resetRes.status).toBe(200)
+    expect(resetRes.data.settingsSelection).toBeNull()
+    expect(resetRes.data.effectiveSource).toBe('session')
+  })
+})

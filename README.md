@@ -4,7 +4,7 @@
 
 Persistent memory for DeepSeek Harness (DSH), derived from AskTheWay/dsh-auto-memory v1.3.0. The npm package is `dsh-auto-memory-wh`; upstream MIT attribution is preserved in [LICENSE](LICENSE), [UPSTREAM.md](UPSTREAM.md), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Current stable version: **1.2.1**.
+Current stable version: **1.3.0**.
 
 ## What it does
 
@@ -12,7 +12,7 @@ Current stable version: **1.2.1**.
 - Keeps detailed project memories separate from concise user-level summaries that can be reused across projects.
 - Injects a byte-bounded index into the host prompt; full bodies are read on demand.
 - Provides memory tools, a web management UI, topic grouping, reversible lexical merging, JSON transfer, native reminders, and backup/recovery utilities.
-- Can summarize sessions through the model configured in DSH. Automatic summarization and user scope default to enabled; the minimum-turn and minimum-character gates still apply.
+- Can summarize sessions through the active session model or a dedicated lower-cost model selected in the Summarize popover (`settings.json`) or via `autoSummarizeProvider` / `autoSummarizeModel`, refusing silent fallback to the active session model if the pinned model becomes unavailable. Automatic summarization and user scope default to enabled; the minimum-turn and minimum-character gates still apply.
 
 Memory type (`user`, `feedback`, `project`, or `reference`) is a content category, not a visibility boundary. All four types can exist in project or user scope.
 
@@ -20,12 +20,12 @@ Memory type (`user`, `feedback`, `project`, or `reference`) is a content categor
 
 Declared compatibility is DSH `>=0.2.1-rc.5 <1.0.0`, Node `^22.19.0 || >=24.0.0`, and the exact host peer ranges in [package.json](package.json). This declaration is not evidence that every allowed combination or Desktop build has been tested.
 
-Version 1.2.1 explicitly accepts `0.2.2-rc.4`, `0.2.2-rc.5`, and `0.3.0-rc.2` host peers (supporting both legacy `connection.requestRejection` and DSH `0.3.x` `connection.admit`). Run `npm run check:dsh -- 0.2.2-rc.4` or `npm run check:dsh -- 0.2.2-rc.5` to verify the source.
+Version 1.3.0 explicitly accepts `0.2.2-rc.4`, `0.2.2-rc.5`, and `0.3.0-rc.2` host peers (supporting both legacy `connection.requestRejection` and DSH `0.3.x` `connection.admit`). Run `npm run check:dsh -- 0.2.2-rc.4` or `npm run check:dsh -- 0.2.2-rc.5` to verify the source.
 
 Prefer the DSH Desktop plugin manager. For an isolated CLI profile on the known Windows Desktop layout:
 
 ```powershell
-& 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd' plugin --profile wh-trial add 'dsh-auto-memory-wh@1.2.1' --ignore-scripts
+& 'C:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd' plugin --profile wh-trial add 'dsh-auto-memory-wh@1.3.0' --ignore-scripts
 ```
 
 Use the embedded CLI that belongs to your Desktop installation and the profile actually used by that installation. Fully exit and restart DSH after changing plugins. Only one plugin that owns `memory_write`, `memory_read`, `memory_list`, `memory_search`, or `memory_delete` may be enabled in a profile; WH fails startup instead of silently replacing an existing owner.

@@ -59,6 +59,32 @@ describe('WH configuration compatibility', () => {
   it.each(['', 'relative/data'])('rejects a non-explicit data location %s', memoryDir => {
     expect(() => plugin.normalizeConfig(plugin.Config({ memoryDir }))).toThrow(/absolute/)
   })
+  it('validates optional paired autoSummarizeProvider and autoSummarizeModel settings', () => {
+    const empty = plugin.normalizeConfig(plugin.Config({}))
+    expect(empty.autoSummarizeProvider).toBeUndefined()
+    expect(empty.autoSummarizeModel).toBeUndefined()
+
+    const paired = plugin.normalizeConfig(plugin.Config({
+      autoSummarizeProvider: '  deepseek  ',
+      autoSummarizeModel: '  deepseek-chat  ',
+    }))
+    expect(paired.autoSummarizeProvider).toBe('deepseek')
+    expect(paired.autoSummarizeModel).toBe('deepseek-chat')
+
+    const blanks = plugin.normalizeConfig(plugin.Config({
+      autoSummarizeProvider: '   ',
+      autoSummarizeModel: '',
+    }))
+    expect(blanks.autoSummarizeProvider).toBeUndefined()
+    expect(blanks.autoSummarizeModel).toBeUndefined()
+
+    expect(() => plugin.normalizeConfig(plugin.Config({ autoSummarizeProvider: 'deepseek' })))
+      .toThrow(/autoSummarizeProvider and autoSummarizeModel/)
+    expect(() => plugin.normalizeConfig(plugin.Config({ autoSummarizeModel: 'deepseek-chat' })))
+      .toThrow(/autoSummarizeProvider and autoSummarizeModel/)
+    expect(() => plugin.normalizeConfig(plugin.Config({ autoSummarizeProvider: 'deep\nseek', autoSummarizeModel: 'deepseek-chat' })))
+      .toThrow(/Invalid autoSummarizeProvider/)
+  })
 })
 
 describe('WH separation from an existing memory installation', () => {

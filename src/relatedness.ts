@@ -195,7 +195,9 @@ function graphScore(left: PreparedRelated, right: PreparedRelated, phraseFrequen
   const signals = [title, description, body, titleDescription, titleBody, sharedTopic ? 15 : 0, anchor]
     .filter(points => points >= 2).length
   // One unusually long shared name or several shorter phrases can bridge distinct topics.
-  if (!explicit && (evidence < 18 || (signals < 2 && sharedPhrases < 4))) return 0
+  if (!explicit && (evidence < 18 || (signals < 2 && sharedPhrases < 4))) {
+    return 0
+  }
   const context = (left.record.sameProject && right.record.sameProject ? 5 : 0)
     + (left.record.type === right.record.type ? 3 : 0)
   return Math.min(100, evidence + (explicit ? 40 : 0) + context)

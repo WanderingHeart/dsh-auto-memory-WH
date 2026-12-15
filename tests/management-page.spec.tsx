@@ -10,8 +10,8 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 let container: HTMLDivElement, root: Root
 const record = { name: 'alpha', title: 'Alpha', description: 'synthetic', body: '<script>unsafe()</script>', type: 'reference', status: 'candidate', revision: 'a'.repeat(64) }
 const listing = { records: [record], total: 1, issues: [], maxBytes: 4096, storage: { root: 'synthetic', formatVersion: 1, readOnly: false, lastBackup: null }, audit: { degraded: false, dropped: 0, pending: 0, maxBytes: 1048576, retentionDays: 7 }, consolidation: { enabled: true, idleMinutes: 60, runs: 3, lastAt: 1794000000000, lastOutcome: 'written', lastCreated: 2, lastUpdated: 0, lastSkipped: 1, totals: { written: 7, skipped: 4 } } }
-beforeEach(() => { vi.stubGlobal('innerHeight', 1440); container = document.createElement('div'); document.body.append(container); root = createRoot(container) })
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+beforeEach(() => { window.localStorage.removeItem('dsh-auto-memory-wh:landing-view'); vi.stubGlobal('innerHeight', 1440); container = document.createElement('div'); document.body.append(container); root = createRoot(container) })
+afterEach(async () => { await act(async () => root.unmount()); container.remove(); window.localStorage.removeItem('dsh-auto-memory-wh:landing-view'); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: typeof zh | typeof en = zh, startOnGraph = false) {
   const request = vi.fn(async (name: string, _data: unknown, _method?: string): Promise<unknown> => {
     if (name === 'sessions.active') return { sessions: [{ id: 's1', cwd: 'synthetic-project' }] }
@@ -84,7 +84,15 @@ async function dropFile(file: File) {
   await act(async () => { root.dispatchEvent(event) })
 }
 async function field(label: string, value: string) {
-  const el = container.querySelector(`[aria-label="${label}"]`) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+  const el = container.querySelector(`[aria-label="${label}"]`) as HTMLElement
+  if (el.getAttribute('role') === 'combobox') {
+    await act(async () => { (el as HTMLButtonElement).click() })
+    const list = container.querySelector(`[role="listbox"][aria-label="${label}"]`) as HTMLElement
+    const option = Array.from(list.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(item => item.dataset.value === value)
+    if (!option) throw new Error(`Option missing for ${label}: ${value}`)
+    await act(async () => { option.click() })
+    return
+  }
   const prototype = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype
   await act(async () => { Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(el, value); el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true })) })
 }
@@ -424,9 +432,9 @@ describe('actual React management interactions', () => {
   })
   it('no longer offers task as a memory type or renders task controls', async () => {
     await setup()
-    const filter = container.querySelector('[aria-label="筛选类型"]') as HTMLSelectElement
-    expect(Array.from(filter.options).map(option => option.value)).not.toContain('task')
     await click('查看 / 编辑')
+    const typeSelect = container.querySelector('[aria-label="记忆类型"]') as HTMLSelectElement
+    expect(Array.from(typeSelect.options).map(option => option.value)).not.toContain('task')
     expect(container.querySelector('[aria-label="任务截止时间"]')).toBeNull()
     expect(container.querySelector('[aria-label="任务优先级"]')).toBeNull()
   })
@@ -620,15 +628,16 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     expect(container.querySelector('.dam-wh-search--open')).toBeNull()
   })
 
-  it('keeps only the type filter inside the popover beside the toolbar', async () => {
+  it('keeps only the source filters inside the popover beside the toolbar', async () => {
     const request = await setup()
     const details = Array.from(container.querySelectorAll<HTMLDetailsElement>('details.dam-wh-filter')).find(item => item.querySelector('summary')?.textContent?.startsWith('筛选'))!
     expect(details.querySelector('[aria-label="筛选状态"]')).toBeNull()
-    expect(details.querySelector('[aria-label="筛选类型"]')).not.toBeNull()
-    await field('筛选类型', 'project')
-    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ type: 'project' }))
+    expect(details.querySelector('[aria-label="筛选类型"]')).toBeNull()
+    expect(details.querySelector('[aria-label="筛选来源"]')).not.toBeNull()
+    await field('筛选来源', 'user')
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ sourceId: 'user' }))
     await click('清除筛选')
-    expect((container.querySelector('[aria-label="筛选类型"]') as HTMLSelectElement).value).toBe('')
+    expect((container.querySelector('[aria-label="筛选来源"]') as HTMLElement).dataset.value).toBe('')
     expect(container.textContent).toContain('Alpha')
   })
 
@@ -755,6 +764,21 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     root = createRoot(container)
     await setup(undefined, [], zh, true)
     expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+  })
+  it('keeps graph as the default and saves a chosen full-list landing view', async () => {
+    await setup(undefined, [], zh, true)
+    expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+    await click('默认入口：关系图')
+    expect(window.localStorage.getItem('dsh-auto-memory-wh:landing-view')).toBe('list')
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    await setup()
+    expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+    expect(container.textContent).toContain('Alpha')
+    await click('返回关系图')
+    expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+    await click('默认入口：完整记忆')
+    expect(window.localStorage.getItem('dsh-auto-memory-wh:landing-view')).toBe('graph')
   })
   it('refreshes the open graph and Character Arc while rotating the refresh icon once', async () => {
     const request = await setup(undefined, [], zh, true)
@@ -1312,5 +1336,245 @@ describe('merge history popup (1.0.1)', () => {
     await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
     expect(container.querySelector('[aria-label="全部合并记忆"]')).toBeNull()
     expect(container.querySelector('[aria-label="自动合并"]')).not.toBeNull()
+  })
+})
+
+describe('scope badges, quick source filtering, and summarize model selector (issue #10)', () => {
+  it('labels global vs project memory cards with data-scope and filters quickly by source', async () => {
+    const request = await setup()
+    const original = request.getMockImplementation()!
+    const allRows = [
+      { ...record, name: 'global-one', title: '全局偏好', scope: 'user' as const, sourceId: 'user', origin: '全局记忆' },
+      { ...record, name: 'proj-one', title: '项目构建说明', scope: 'project' as const, sourceId: 'proj-demo', origin: 'demo-app', originPath: 'C:\\work\\demo-app' },
+      { ...record, name: 'proj-two', title: '第二项目部署', scope: 'project' as const, sourceId: 'proj-web', origin: 'web-app', originPath: 'C:\\work\\web-app' },
+    ]
+    const sources = [
+      { sourceId: 'user', scope: 'user' as const, label: '全局记忆', count: 1 },
+      { sourceId: 'proj-demo', scope: 'project' as const, label: 'demo-app', path: 'C:\\work\\demo-app', count: 1 },
+      { sourceId: 'proj-web', scope: 'project' as const, label: 'web-app', path: 'C:\\work\\web-app', count: 1 },
+    ]
+    request.mockImplementation(async (name, payload, method) => {
+      if (name === 'groups.all') {
+        const args = payload as { sourceId?: string; offset?: number; limit?: number }
+        const filtered = allRows.filter(item => {
+          if (!args.sourceId) return true
+          if (args.sourceId === 'user') return item.scope === 'user'
+          if (args.sourceId === 'project') return item.scope === 'project'
+          return item.sourceId === args.sourceId
+        })
+        return { ...listing, records: filtered, total: filtered.length, sources, offset: args.offset ?? 0, limit: args.limit ?? 10 }
+      }
+      return original(name, payload, method)
+    })
+
+    await click('刷新')
+    const cards = Array.from(container.querySelectorAll<HTMLElement>('.dam-wh-groups .dam-wh-group'))
+    expect(cards).toHaveLength(3)
+    expect(cards[0]?.dataset.scope).toBe('user')
+    expect(cards[0]?.dataset.projectColor).toBeUndefined()
+    expect(cards[0]?.textContent).toContain('全局记忆')
+    expect(cards[1]?.dataset.scope).toBe('project')
+    expect(cards[1]?.textContent).toContain('项目 · demo-app')
+    expect(cards[1]?.querySelector('.dam-wh-badge--scope-project')?.getAttribute('title')).toBe('C:\\work\\demo-app')
+    expect(cards[2]?.dataset.scope).toBe('project')
+    expect(cards[2]?.textContent).toContain('项目 · web-app')
+    // 不同项目分配不同的颜色槽位
+    expect(cards[1]?.dataset.projectColor).toBeTruthy()
+    expect(cards[2]?.dataset.projectColor).toBeTruthy()
+    expect(cards[1]?.dataset.projectColor).not.toBe(cards[2]?.dataset.projectColor)
+
+    const getSourceSelect = () => container.querySelector<HTMLButtonElement>('details.dam-wh-filter [aria-label="筛选来源"]')!
+    const getProjectSelect = () => container.querySelector<HTMLButtonElement>('details.dam-wh-filter [aria-label="筛选项目"]')
+    const filterSummary = () => getSourceSelect().closest('details')!.querySelector('summary')
+    expect(getSourceSelect()).not.toBeNull()
+    expect(getProjectSelect()).toBeNull()
+    expect(container.querySelector('details.dam-wh-filter [aria-label="筛选类型"]')).toBeNull()
+
+    await field('筛选来源', 'project')
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ sourceId: 'project' }))
+    expect(getProjectSelect()).not.toBeNull()
+    await act(async () => { getProjectSelect()!.click() })
+    const projectList = container.querySelector('[role="listbox"][aria-label="筛选项目"]')!
+    expect(Array.from(projectList.querySelectorAll<HTMLElement>('[role="option"]')).map(o => o.dataset.value)).toEqual(['project', 'proj-demo', 'proj-web'])
+    await act(async () => { getProjectSelect()!.click() })
+
+    await field('筛选项目', 'proj-demo')
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ sourceId: 'proj-demo' }))
+    expect(getSourceSelect().dataset.value).toBe('project')
+    expect(getProjectSelect()?.dataset.value).toBe('proj-demo')
+    expect(filterSummary()?.textContent).toBe('筛选 · 已启用')
+    expect(container.querySelectorAll('.dam-wh-groups .dam-wh-group')).toHaveLength(1)
+    expect(container.textContent).toContain('项目构建说明')
+    expect(container.textContent).not.toContain('全局偏好')
+
+    await field('筛选项目', 'project')
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ sourceId: 'project' }))
+    expect(getSourceSelect().dataset.value).toBe('project')
+    expect(getProjectSelect()?.dataset.value).toBe('project')
+
+    await field('筛选来源', 'user')
+    expect(request).toHaveBeenCalledWith('groups.all', expect.objectContaining({ sourceId: 'user' }))
+    expect(getProjectSelect()).toBeNull()
+    expect(container.querySelectorAll('.dam-wh-groups .dam-wh-group')).toHaveLength(1)
+    expect(container.textContent).toContain('全局偏好')
+
+    await click('清除筛选')
+    expect(getSourceSelect().dataset.value).toBe('')
+    expect(getProjectSelect()).toBeNull()
+    expect(filterSummary()?.textContent).toBe('筛选')
+  })
+
+  it('lets the user select a dedicated summarize model, persists via consolidation.modelSet, and warns when unavailable', async () => {
+    const request = await setup()
+    const original = request.getMockImplementation()!
+    let modelState = {
+      settingsSelection: null as { provider: string; model: string } | null,
+      configSelection: null as { provider: string; model: string } | null,
+      effectiveSource: 'session' as 'session' | 'settings' | 'config',
+      effectiveModel: null as { provider: string; model: string } | null,
+      availableModels: [
+        { provider: 'deepseek', providerName: 'DeepSeek', id: 'deepseek-chat', name: 'DeepSeek Chat' },
+        { provider: 'openai', providerName: 'OpenAI', id: 'gpt-4o-mini', name: 'GPT-4o Mini' },
+      ],
+      catalogAvailable: true,
+      effectiveModelAvailable: true,
+    }
+    request.mockImplementation(async (name, payload, method) => {
+      if (name === 'consolidation.sessions') {
+        return {
+          sessions: [{ id: 's1', cwd: 'C:\\work\\demo', title: '测试会话', lastActivityAt: Date.now() - 60_000, lines: 4 }],
+          modelState,
+        }
+      }
+      if (name === 'consolidation.modelSet') {
+        const body = payload as { provider: string | null; model: string | null }
+        modelState = {
+          ...modelState,
+          settingsSelection: body.provider && body.model ? { provider: body.provider, model: body.model } : null,
+          effectiveSource: body.provider && body.model ? 'settings' : 'session',
+          effectiveModel: body.provider && body.model ? { provider: body.provider, model: body.model } : null,
+          effectiveModelAvailable: true,
+        }
+        return modelState
+      }
+      if (name === 'consolidation.run') {
+        return { ok: false, reason: 'configured-model-unavailable', model: 'removed/old-mini' }
+      }
+      if (name === 'groups.all') {
+        return {
+          ...listing,
+          consolidation: {
+            ...listing.consolidation,
+            modelStrategy: modelState.effectiveModel
+              ? { source: modelState.effectiveSource, ...modelState.effectiveModel }
+              : { source: 'session' },
+          },
+        }
+      }
+      return original(name, payload, method)
+    })
+
+    await click('刷新')
+    const summary = Array.from(container.querySelectorAll('summary')).find(item => item.textContent === '总结') as HTMLElement
+    await act(async () => { summary.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+
+    const modelSelect = container.querySelector<HTMLButtonElement>('[aria-label="总结模型"]')!
+    expect(modelSelect).not.toBeNull()
+    expect(modelSelect.dataset.value).toBe('')
+
+    await field('总结模型', 'deepseek\u001fdeepseek-chat')
+    expect(request).toHaveBeenCalledWith('consolidation.modelSet', { provider: 'deepseek', model: 'deepseek-chat' }, 'POST')
+    expect(container.textContent).toContain('已保存总结模型：deepseek / deepseek-chat')
+
+    // 存储抽屉同步展示当前锁定的总结模型策略
+    const settings = container.querySelector('details.dam-wh-settings > summary') as HTMLElement
+    await act(async () => { settings.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    await click('存储')
+    const drawer = container.querySelector('[role="dialog"][aria-label="存储"]')!
+    expect(drawer.textContent).toContain('总结模型：已锁定 deepseek / deepseek-chat（面板设置）')
+
+    // 当已选模型不可用时，展示醒目告警且手动总结明确告知不回退到会话模型
+    modelState = {
+      ...modelState,
+      settingsSelection: { provider: 'removed', model: 'old-mini' },
+      effectiveSource: 'settings',
+      effectiveModel: { provider: 'removed', model: 'old-mini' },
+      effectiveModelAvailable: false,
+    }
+    await act(async () => { summary.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="刷新总结会话"]')?.click() })
+    expect(container.textContent).toContain('当前不可用，已暂停总结以避免误用当前会话模型')
+    await act(async () => { container.querySelector<HTMLButtonElement>('button.dam-wh-summary-row')?.click() })
+    expect(container.textContent).toContain('removed/old-mini')
+    expect(container.textContent).toContain('避免误用当前会话模型')
+  })
+
+  it('caps inline graph legend items when there are more than 3 projects and toggles source focus', async () => {
+    const request = await setup(undefined, [], zh, true)
+    const original = request.getMockImplementation()!
+    const manySources = [
+      { sourceId: 'user', scope: 'user' as const, label: '全局记忆', count: 1 },
+      { sourceId: 'proj-a', scope: 'project' as const, label: 'alpha', count: 3 },
+      { sourceId: 'proj-b', scope: 'project' as const, label: 'beta', count: 2 },
+      { sourceId: 'proj-c', scope: 'project' as const, label: 'gamma', count: 1 },
+      { sourceId: 'proj-d', scope: 'project' as const, label: 'delta', count: 1 },
+    ]
+    request.mockImplementation(async (name, payload, method) => {
+      if (name === 'groups.all') return { ...listing, sources: manySources }
+      if (name === 'relatedness.graphAll') {
+        return {
+          nodes: [
+            { name: 'u1', title: '全局项', type: 'user', scope: 'user', sourceId: 'user', degree: 1 },
+            { name: 'a1', title: 'A1', type: 'project', scope: 'project', sourceId: 'proj-a', degree: 1 },
+            { name: 'a2', title: 'A2', type: 'project', scope: 'project', sourceId: 'proj-a', degree: 1 },
+            { name: 'b1', title: 'B1', type: 'project', scope: 'project', sourceId: 'proj-b', degree: 1 },
+            { name: 'c1', title: 'C1', type: 'project', scope: 'project', sourceId: 'proj-c', degree: 1 },
+            { name: 'd1', title: 'D1', type: 'project', scope: 'project', sourceId: 'proj-d', degree: 1 },
+          ],
+          edges: [],
+          thresholds: { weak: 20, strong: 60 },
+        }
+      }
+      return original(name, payload, method)
+    })
+
+    await click('刷新')
+    const legend = container.querySelector('[aria-label="关系图颜色图例"]')!
+    expect(legend).not.toBeNull()
+    expect(legend.textContent).toContain('全局记忆')
+    expect(legend.textContent).toContain('项目 · alpha')
+    expect(legend.textContent).toContain('项目 · beta')
+    expect(legend.textContent).toContain('+2 个项目')
+
+    // 点击全局记忆图例切换聚焦
+    const globalBtn = Array.from(legend.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('全局记忆'))!
+    await act(async () => { globalBtn.click() })
+    expect(globalBtn.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => { globalBtn.click() })
+    expect(globalBtn.getAttribute('aria-pressed')).toBe('false')
+
+    // 展开溢出浮层：仅列出未在顶栏平铺的其余项目（不重复全局和前两个项目）
+    const moreBtn = legend.querySelector<HTMLButtonElement>('[aria-label="展开更多项目图例"]')!
+    await act(async () => { moreBtn.click() })
+    const popover = container.querySelector('[aria-label="更多项目图例"]')!
+    expect(popover).not.toBeNull()
+    expect(popover.textContent).not.toContain('全局记忆')
+    expect(popover.textContent).not.toContain('项目 · alpha')
+    expect(popover.textContent).not.toContain('项目 · beta')
+    expect(popover.textContent).toContain('项目 · gamma')
+    expect(popover.textContent).toContain('项目 · delta')
+    const gammaItem = Array.from(popover.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('项目 · gamma'))!
+    await act(async () => { gammaItem.click() })
+    expect(container.querySelector('[aria-label="更多项目图例"]')).toBeNull()
+    expect(moreBtn.getAttribute('aria-pressed')).toBe('true')
+    // 选中溢出项目后，顶栏按钮直接显示该项目名称，再次取消后恢复 +2 个项目
+    expect(moreBtn.textContent).toContain('项目 · gamma')
+    expect(moreBtn.textContent).not.toContain('+2 个项目')
+
+    await act(async () => { moreBtn.click() })
+    const gammaAgain = Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="更多项目图例"] button')).find(b => b.textContent?.includes('项目 · gamma'))!
+    await act(async () => { gammaAgain.click() })
+    expect(moreBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(moreBtn.textContent).toContain('+2 个项目')
   })
 })

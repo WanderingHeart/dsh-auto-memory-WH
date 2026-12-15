@@ -8,10 +8,21 @@ interface GraphNodeView { name: string; title: string; type: string; scope: stri
 interface GraphEdgeView { from: string; to: string; score: number }
 interface GraphView { nodes: GraphNodeView[]; edges: GraphEdgeView[]; thresholds: { weak: number; strong: number } }
 interface GraphPick { scope: Scope; name: string; sourceId?: string }
-interface Row { name: string; scope?: Scope; sourceId?: string; title?: string; description: string; type: string; body?: string; revision: string; status: string; pinned?: boolean; disabled?: boolean; trustReason?: string; supersededBy?: string; supersedes?: string; topic?: string; dueAt?: number; remindAt?: number; priority?: number; taskStatus?: string }
+type LandingView = 'graph' | 'list'
+const LANDING_VIEW_KEY = 'dsh-auto-memory-wh:landing-view'
+function savedLandingView(): LandingView {
+  try { return window.localStorage.getItem(LANDING_VIEW_KEY) === 'list' ? 'list' : 'graph' }
+  catch { return 'graph' }
+}
+interface Row { name: string; scope?: Scope; sourceId?: string; origin?: string; originPath?: string; title?: string; description: string; type: string; body?: string; revision: string; status: string; pinned?: boolean; disabled?: boolean; trustReason?: string; supersededBy?: string; supersedes?: string; topic?: string; dueAt?: number; remindAt?: number; priority?: number; taskStatus?: string }
+interface SourceSummaryView { sourceId: string; scope: Scope; label: string; path?: string; count: number }
+interface SummarizeModelRefView { provider: string; model: string }
+interface AvailableModelView { provider: string; providerName: string; id: string; name: string; description?: string }
+interface SummarizeModelStrategyView { source: 'settings' | 'config' | 'session'; provider?: string; model?: string }
+interface SummarizeModelStateView { settingsSelection: SummarizeModelRefView | null; configSelection: SummarizeModelRefView | null; effectiveSource: 'settings' | 'config' | 'session'; effectiveModel: SummarizeModelRefView | null; availableModels: AvailableModelView[]; catalogAvailable: boolean; effectiveModelAvailable: boolean; unavailableReason?: string; warning?: string }
 interface SkipBreakdownView { empty?: boolean; duplicate?: number; lowImportance?: number; lowQuality?: number; chitchat?: number; invalid?: number; missingEvidence?: number; writeErrors?: number }
 interface ConsolidationRunView { at: number; trigger?: string; sessionKey?: string; outcome: string; reason?: string; maxTokens?: number; chunks?: number; candidates?: number; created: number; updated: number; superseded: number; skipped: number; skipDetail?: SkipBreakdownView }
-interface ListResult { records: Row[]; total: number; offset: number; limit: number; issues: string[]; maxBytes: number; storage: { root: string; rootSource?: string; readOnly: boolean; reason?: string; formatVersion: number | null; lastBackup: string | null }; audit: { degraded: boolean; dropped: number; pending: number; maxBytes: number; retentionDays: number }; schedule?: { available: boolean; mapped: number; lastReconcileAt?: number; lastError?: string }; consolidation?: { enabled: boolean; idleMinutes?: number; runs: number; lastAt?: number; lastOutcome?: string; lastReason?: string; lastTrigger?: string; lastMaxTokens?: number; lastCreated: number; lastUpdated: number; lastSuperseded?: number; lastSkipped: number; lastSkipDetail?: SkipBreakdownView; totals?: { written: number; skipped: number }; retentionDays?: number; recentRuns?: ConsolidationRunView[] }; features?: MemoryFeatures }
+interface ListResult { records: Row[]; total: number; offset: number; limit: number; sources?: SourceSummaryView[]; issues: string[]; maxBytes: number; storage: { root: string; rootSource?: string; readOnly: boolean; reason?: string; formatVersion: number | null; lastBackup: string | null }; audit: { degraded: boolean; dropped: number; pending: number; maxBytes: number; retentionDays: number }; schedule?: { available: boolean; mapped: number; lastReconcileAt?: number; lastError?: string }; consolidation?: { enabled: boolean; idleMinutes?: number; runs: number; lastAt?: number; lastOutcome?: string; lastReason?: string; lastTrigger?: string; lastMaxTokens?: number; lastCreated: number; lastUpdated: number; lastSuperseded?: number; lastSkipped: number; lastSkipDetail?: SkipBreakdownView; totals?: { written: number; skipped: number }; retentionDays?: number; recentRuns?: ConsolidationRunView[]; modelStrategy?: SummarizeModelStrategyView }; features?: MemoryFeatures }
 /** v0.12.0：宿主没给 features（旧 mock/旧宿主）时按全功能渲染，保持既有测试不变。 */
 /** v0.12.3：工具栏「总结」浮层里的候选会话。 */
 interface SummarySessionFailure { outcome: string; at: number; maxTokens: number; written: number }
@@ -22,6 +33,7 @@ const SUMMARY_REASONS: Record<string, string> = {
   'nothing-new': '没有新的内容可总结。',
   busy: '这个会话正在总结，请稍候。',
   'llm-unavailable': '当前没有可用的模型服务。',
+  'configured-model-unavailable': '指定的总结模型当前不可用，已暂停总结以避免误用当前会话模型，请重新选择。',
   'llm-error': '模型调用失败，0 条写入；会话已保留，可稍后重试。',
   aborted: '总结被中止。',
   truncated: '输出被截断，这次没有写入（0 条写入）；会话已保留，可以调大 autoSummarizeMaxTokens 后重试。',
@@ -56,6 +68,7 @@ function sessionFailureHint(failure: SummarySessionFailure): string {
   if (failure.outcome === 'truncated') return `本会话上次因输出截断，0 条写入（上限 ${failure.maxTokens}），可调整后重试`
   if (failure.outcome === 'parse-error') return '本会话上次输出格式异常，0 条写入，可点击重试'
   if (failure.outcome === 'llm-error') return '本会话上次模型调用失败，0 条写入，可点击重试'
+  if (failure.outcome === 'model-unavailable') return '本会话上次指定的总结模型不可用，已暂停总结以避免误用会话模型'
   if (failure.outcome === 'partial-write-failed') return `本会话上次写入 ${failure.written} 条后中断，可点击继续重试`
   return '本会话上次总结失败，0 条写入，可点击重试'
 }
@@ -211,11 +224,162 @@ function consolidationOutcomeLabel(outcome: string | undefined, reason: string |
   if (outcome === 'truncated') return '模型输出被截断，未写入'
   if (outcome === 'parse-error') return '模型输出格式错误，未写入'
   if (outcome === 'llm-error') return '模型调用失败，未写入'
+  if (outcome === 'model-unavailable') return '指定总结模型不可用，已暂停避免误用会话模型'
   if (outcome === 'partial-write-failed') return '部分写入后中断，可重试'
   if (outcome === 'failed') return '总结失败，未写入'
   return '结果未记录'
 }
 
+const USER_SCOPE_COLOR = '#3b82f6'
+/** 高对比度项目色板（刻意避开蓝色系，与全局蓝清晰拉开色相；完整记忆卡片与 3D 关系图共用）。 */
+const PROJECT_ACCENT_COLORS = [
+  '#10b981', // 翡翠绿
+  '#f59e0b', // 暖琥珀橙
+  '#e11d48', // 玫瑰红
+  '#a855f7', // 亮紫晶
+  '#ea580c', // 赤陶橘红
+  '#db2777', // 洋红粉
+  '#65a30d', // 橄榄青柠
+  '#0d9488', // 深碧青
+] as const
+const PROJECT_COLOR_SLOTS = PROJECT_ACCENT_COLORS.length
+/** 为不同项目分配稳定且不碰撞的颜色槽位（8 个以内按排序唯一分配，超出循环复用）。 */
+function buildProjectColorMap(
+  sources: readonly SourceSummaryView[],
+  items: ReadonlyArray<{ scope?: string; sourceId?: string }>,
+): Map<string, number> {
+  const ids = new Set<string>()
+  for (const item of sources) if (item.scope === 'project' && item.sourceId) ids.add(item.sourceId)
+  for (const item of items) if (item.scope === 'project' && item.sourceId) ids.add(item.sourceId)
+  const ordered = Array.from(ids).sort((a, b) => a.localeCompare(b))
+  const map = new Map<string, number>()
+  ordered.forEach((id, index) => { map.set(id, index % PROJECT_COLOR_SLOTS) })
+  return map
+}
+function projectColorIndex(sourceId: string | undefined, colorMap: Map<string, number>): number {
+  if (!sourceId) return 0
+  const assigned = colorMap.get(sourceId)
+  if (assigned !== undefined) return assigned
+  let hash = 0
+  for (let i = 0; i < sourceId.length; i += 1) hash = ((hash * 31) + sourceId.charCodeAt(i)) >>> 0
+  return hash % PROJECT_COLOR_SLOTS
+}
+function scopeNodeColor(scope: string | undefined, sourceId: string | undefined, colorMap: Map<string, number>): string {
+  if (scope !== 'project') return USER_SCOPE_COLOR
+  return PROJECT_ACCENT_COLORS[projectColorIndex(sourceId, colorMap)] ?? PROJECT_ACCENT_COLORS[0]
+}
+const MODEL_VALUE_SEP = '\u001f'
+function encodeModelOption(provider: string, model: string): string {
+  return `${provider}${MODEL_VALUE_SEP}${model}`
+}
+function decodeModelOption(raw: string): SummarizeModelRefView | null {
+  const index = raw.indexOf(MODEL_VALUE_SEP)
+  if (index <= 0 || index >= raw.length - 1) return null
+  return { provider: raw.slice(0, index), model: raw.slice(index + 1) }
+}
+interface SoftSelectOption {
+  value: string
+  label: string
+  title?: string
+  group?: string
+}
+
+/** 自定义圆角柔和下拉选择器，替代原生 Windows 直角 select 弹出框。 */
+function SoftSelect({
+  ariaLabel,
+  value,
+  options,
+  disabled,
+  onChange,
+}: {
+  ariaLabel: string
+  value: string
+  options: SoftSelectOption[]
+  disabled?: boolean
+  onChange: (next: string) => void
+}): ReactNode {
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const selected = options.find(item => item.value === value) ?? options[0]
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: MouseEvent): void => {
+      if (!wrapRef.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [open])
+
+  const rendered: ReactNode[] = []
+  let lastGroup: string | undefined
+  for (const opt of options) {
+    if (opt.group && opt.group !== lastGroup) {
+      lastGroup = opt.group
+      rendered.push(<div key={`group:${opt.group}`} className="dam-wh-soft-select-group">{opt.group}</div>)
+    }
+    const isSelected = opt.value === value
+    rendered.push(
+      <button
+        key={opt.value}
+        type="button"
+        role="option"
+        aria-selected={isSelected}
+        data-value={opt.value}
+        title={opt.title}
+        className="dam-wh-soft-select-option"
+        onClick={() => {
+          setOpen(false)
+          if (opt.value !== value) onChange(opt.value)
+        }}
+      >
+        <span className="dam-wh-soft-select-text">{opt.label}</span>
+        {isSelected && <span className="dam-wh-soft-select-check" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3.2 8.4 6.5 11.6 12.8 4.8" /></svg>
+        </span>}
+      </button>,
+    )
+  }
+
+  return <div ref={wrapRef} className="dam-wh-soft-select">
+    <button
+      type="button"
+      role="combobox"
+      aria-label={ariaLabel}
+      aria-haspopup="listbox"
+      aria-expanded={open}
+      data-value={value}
+      disabled={disabled}
+      title={selected?.title}
+      className="dam-wh-soft-select-trigger"
+      onClick={() => setOpen(previous => !previous)}
+    >
+      <span className="dam-wh-soft-select-text">{selected?.label ?? ''}</span>
+      <span className="dam-wh-soft-select-chev" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M4 6l4 4 4-4" /></svg>
+      </span>
+    </button>
+    {open && <div role="listbox" aria-label={ariaLabel} className="dam-wh-soft-select-list">
+      {rendered}
+    </div>}
+  </div>
+}
+
+function summarizeModelStrategyLabel(strategy: SummarizeModelStrategyView | undefined): string {
+  if (!strategy || strategy.source === 'session' || !strategy.provider || !strategy.model) return '跟随当前会话模型'
+  const origin = strategy.source === 'settings' ? '面板设置' : '插件配置'
+  return `已锁定 ${strategy.provider} / ${strategy.model}（${origin}）`
+}
 function sanitizeTargetName(value: string): string {
   return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'merged-memory'
 }
@@ -236,17 +400,19 @@ function SimilarityBar({ value, label = '相似度' }: { value: number; label?: 
   return <div className="dam-wh-bar" role="img" aria-label={`${label} ${percent}%`}><div className="dam-wh-bar-track"><div className="dam-wh-bar-fill" style={{ width: `${percent}%` }} /></div><span className="dam-wh-bar-label">{percent}%</span></div>
 }
 
-const typeColors: Record<string, string> = { user: '#4f7cff', feedback: '#f2994a', project: '#27ae60', reference: '#9b51e0', task: '#eb5757' }
-
-/** v0.10.0：关系图——自绘 3D 投影，无第三方依赖。 */
+/** v0.10.0：关系图——自绘 3D 投影，无第三方依赖；节点颜色与完整记忆来源配色完全统一。 */
 function graphNodeKey(node: Pick<GraphNodeView, 'scope' | 'name'>): string {
   return `${('sourceId' in node && node.sourceId) || node.scope}:${node.name}`
 }
 
-function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['request']; onPick: (node: GraphNodeView) => void; refresh: number }): ReactNode {
+function MemoryGraphView({ request, onPick, refresh, sources }: { request: MemoryFace['request']; onPick: (node: GraphNodeView) => void; refresh: number; sources: readonly SourceSummaryView[] }): ReactNode {
   const [view, setView] = useState<GraphView | null>(null)
   const [error, setError] = useState('')
   const [hover, setHover] = useState<string | null>(null)
+  const [focusSource, setFocusSource] = useState<string | null>(null)
+  const [legendMoreOpen, setLegendMoreOpen] = useState(false)
+  const focusSourceRef = useRef<string | null>(null)
+  const legendMoreRef = useRef<HTMLDivElement>(null)
   const hoverRef = useRef<string | null>(null)
   const pointerRef = useRef<{ x: number; y: number } | null>(null)
   const projectedRef = useRef<ReadonlyMap<string, { x: number; y: number; depth: number; scale: number }> | null>(null)
@@ -301,6 +467,29 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
   }, [request, refresh])
 
   useEffect(() => {
+    focusSourceRef.current = focusSource
+  }, [focusSource])
+
+  useEffect(() => {
+    if (!legendMoreOpen) return
+    const onPointerDown = (event: MouseEvent): void => {
+      if (!legendMoreRef.current?.contains(event.target as Node)) setLegendMoreOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setLegendMoreOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [legendMoreOpen])
+
+  useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas || !view) return
     const ctx = canvas.getContext('2d')
@@ -310,6 +499,7 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
     const reduced = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     const edgesByKey = view.edges.map(edge => ({ ...edge, fromKey: edge.from, toKey: edge.to }))
     const names = new Set(view.nodes.map(graphNodeKey))
+    const colorMap = buildProjectColorMap(sources, view.nodes)
 
     const draw = (time = performance.now()): void => {
       if (!running) return
@@ -348,6 +538,9 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
           updateHover(currentDistance <= 24 ? hoverRef.current : nearest?.key ?? null)
         }
       }
+      const nodeSourceKey = (node: Pick<GraphNodeView, 'scope' | 'sourceId'>): string =>
+        node.scope === 'project' ? (node.sourceId ?? 'project') : 'user'
+      const focused = focusSourceRef.current
       for (const edge of edgesByKey) {
         if (!names.has(edge.from) || !names.has(edge.to)) continue
         const fromNode = view.nodes.find(node => graphNodeKey(node) === edge.from)
@@ -356,8 +549,17 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
         const b = toNode && projected.get(graphNodeKey(toNode))
         if (!a || !b || !a.scale || !b.scale) continue
         const strength = Math.min(1, edge.score / 100)
-        ctx.strokeStyle = `rgba(120,140,200,${0.06 + strength * 0.22})`
-        ctx.lineWidth = 0.6 + strength * 1.6
+        const fromHit = !focused || nodeSourceKey(fromNode) === focused
+        const toHit = !focused || nodeSourceKey(toNode) === focused
+        const edgeAlpha = !focused
+          ? (0.06 + strength * 0.22)
+          : fromHit && toHit
+            ? (0.14 + strength * 0.34)
+            : (fromHit || toHit)
+              ? (0.08 + strength * 0.14)
+              : 0.03
+        ctx.strokeStyle = `rgba(120,140,200,${edgeAlpha})`
+        ctx.lineWidth = (fromHit && toHit ? 0.8 : 0.6) + strength * 1.6
         ctx.beginPath()
         ctx.moveTo(a.x, a.y)
         ctx.lineTo(b.x, b.y)
@@ -368,13 +570,24 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
         const point = projected.get(graphNodeKey(node))
         if (!point) continue
         const active = hoverRef.current === graphNodeKey(node)
-        const radius = 0.7 * Math.max(6, Math.min(12, (6.5 + Math.min(4, node.degree * 0.55)) * (0.85 + point.scale * 0.2)))
+        const hit = !focused || nodeSourceKey(node) === focused
+        const radius = 0.7 * Math.max(6, Math.min(12, (6.5 + Math.min(4, node.degree * 0.55)) * (0.85 + point.scale * 0.2))) * (focused && hit ? 1.12 : 1)
         ctx.beginPath()
         ctx.arc(point.x, point.y, radius, 0, Math.PI * 2)
-        ctx.fillStyle = typeColors[node.type] ?? '#8a8f99'
-        ctx.globalAlpha = 0.85 + Math.min(0.15, Math.max(0, point.scale - 0.6))
+        ctx.fillStyle = scopeNodeColor(node.scope, node.sourceId, colorMap)
+        ctx.globalAlpha = hit ? (0.85 + Math.min(0.15, Math.max(0, point.scale - 0.6))) : 0.16
         ctx.fill()
         ctx.globalAlpha = 1
+        // 同属个人画像只用外圈标记类别；画布中的连线仍须由内容证据支持。
+        if (node.scope === 'user' && node.type === 'user') {
+          ctx.beginPath()
+          ctx.arc(point.x, point.y, radius + 3, 0, Math.PI * 2)
+          ctx.strokeStyle = USER_SCOPE_COLOR
+          ctx.lineWidth = 1.3
+          ctx.globalAlpha = hit ? 0.75 : 0.12
+          ctx.stroke()
+          ctx.globalAlpha = 1
+        }
         if (active) {
           ctx.strokeStyle = '#1f2328'
           ctx.lineWidth = 1.6
@@ -385,7 +598,7 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
     }
     draw()
     return () => { running = false; window.cancelAnimationFrame(frame) }
-  }, [view])
+  }, [view, sources])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -414,11 +627,121 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
     return best?.node ?? null
   }
   const hovered = view?.nodes.find(node => graphNodeKey(node) === hover)
+  const legendColorMap = useMemo(() => buildProjectColorMap(sources, view?.nodes ?? []), [sources, view])
+  const labelBySourceId = useMemo(
+    () => new Map(sources.filter(item => item.scope === 'project').map(item => [item.sourceId, item.label])),
+    [sources],
+  )
+  const { userLegend, inlineProjects, overflowProjects } = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const node of view?.nodes ?? []) {
+      const key = node.scope === 'project' ? (node.sourceId ?? 'project') : 'user'
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    const userCount = counts.get('user') ?? 0
+    const userItem = (userCount > 0 || sources.some(item => item.scope === 'user'))
+      ? { key: 'user', label: '全局记忆', color: USER_SCOPE_COLOR, count: userCount }
+      : null
+    const projectItems: Array<{ key: string; label: string; color: string; count: number }> = []
+    for (const [sourceId, colorIdx] of legendColorMap) {
+      const count = counts.get(sourceId) ?? 0
+      if ((view?.nodes.length ?? 0) > 0 && count === 0) continue
+      const label = labelBySourceId.get(sourceId) ?? sourceId.replace(/^--|--$/g, '')
+      projectItems.push({
+        key: sourceId,
+        label: `项目 · ${label}`,
+        color: PROJECT_ACCENT_COLORS[colorIdx] ?? PROJECT_ACCENT_COLORS[0],
+        count,
+      })
+    }
+    projectItems.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    // 项目 ≤ 3 个直接单行平铺；超过 3 个时仅铺节点最多的前 2 个 + 溢出浮层，避免挤压画布。
+    const inline = projectItems.length <= 3 ? projectItems : projectItems.slice(0, 2)
+    const overflow = projectItems.length <= 3 ? [] : projectItems.slice(2)
+    return {
+      userLegend: userItem,
+      inlineProjects: inline,
+      overflowProjects: overflow,
+    }
+  }, [sources, view, legendColorMap, labelBySourceId])
+
+  const toggleFocusSource = (key: string): void => {
+    setFocusSource(previous => previous === key ? null : key)
+  }
+  const focusedOverflowItem = focusSource !== null ? overflowProjects.find(item => item.key === focusSource) ?? null : null
+  const hasLegend = Boolean(userLegend) || inlineProjects.length > 0
+  const hoveredColor = hovered ? scopeNodeColor(hovered.scope, hovered.sourceId, legendColorMap) : undefined
+  const hoveredOrigin = hovered
+    ? (hovered.scope === 'project'
+      ? `项目 · ${labelBySourceId.get(hovered.sourceId ?? '') ?? (hovered.sourceId ?? '项目').replace(/^--|--$/g, '')}`
+      : hovered.type === 'user' ? '个人画像 · 全局记忆' : '全局记忆')
+    : ''
 
   return <section aria-label="关系图" className="dam-wh-graph">
     <div className="dam-wh-toolbar">
       <strong>关系图</strong>
       <span className="dam-wh-note">{view ? `${view.edges.length} 条关联 · 阈值 ${view.thresholds.weak} 分` : '正在计算…'}</span>
+      {hasLegend && <div className="dam-wh-graph-legend" aria-label="关系图颜色图例">
+        {userLegend && <button
+          type="button"
+          className="dam-wh-legend-btn"
+          aria-pressed={focusSource === 'user'}
+          data-dim={focusSource && focusSource !== 'user' ? '1' : undefined}
+          title="点击高亮全局记忆节点，再次点击取消"
+          onClick={() => toggleFocusSource('user')}
+        >
+          <i className="dam-wh-scope-dot" style={{ background: userLegend.color }} aria-hidden="true" />
+          <span className="dam-wh-legend-label">{userLegend.label}</span>
+        </button>}
+        {inlineProjects.map(item => <button
+          key={item.key}
+          type="button"
+          className="dam-wh-legend-btn"
+          aria-pressed={focusSource === item.key}
+          data-dim={focusSource && focusSource !== item.key ? '1' : undefined}
+          title={`点击高亮 ${item.label}（${item.count} 条），再次点击取消`}
+          onClick={() => toggleFocusSource(item.key)}
+        >
+          <i className="dam-wh-scope-dot" style={{ background: item.color }} aria-hidden="true" />
+          <span className="dam-wh-legend-label">{item.label}</span>
+        </button>)}
+        {overflowProjects.length > 0 && <div ref={legendMoreRef} className="dam-wh-legend-more-wrap">
+          <button
+            type="button"
+            className="dam-wh-legend-btn"
+            aria-label="展开更多项目图例"
+            aria-expanded={legendMoreOpen}
+            aria-pressed={focusedOverflowItem !== null}
+            data-dim={focusSource && !focusedOverflowItem ? '1' : undefined}
+            title={focusedOverflowItem ? `已聚焦 ${focusedOverflowItem.label}（${focusedOverflowItem.count} 条），点击切换或取消` : `查看其余 ${overflowProjects.length} 个项目`}
+            onClick={() => setLegendMoreOpen(open => !open)}
+          >
+            {focusedOverflowItem ? <>
+              <i className="dam-wh-scope-dot" style={{ background: focusedOverflowItem.color }} aria-hidden="true" />
+              <span className="dam-wh-legend-label">{focusedOverflowItem.label}</span>
+            </> : <span>+{overflowProjects.length} 个项目</span>}
+          </button>
+          {legendMoreOpen && <div role="menu" aria-label="更多项目图例" className="dam-wh-legend-popover">
+            {overflowProjects.map(item => <button
+              key={item.key}
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={focusSource === item.key}
+              className="dam-wh-soft-select-option"
+              onClick={() => { toggleFocusSource(item.key); setLegendMoreOpen(false) }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+                <i className="dam-wh-scope-dot" style={{ background: item.color }} aria-hidden="true" />
+                <span className="dam-wh-soft-select-text">{item.label}</span>
+              </span>
+              <span className="dam-wh-legend-count">{item.count}</span>
+              {focusSource === item.key && <span className="dam-wh-soft-select-check" aria-hidden="true">
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3.2 8.4 6.5 11.6 12.8 4.8" /></svg>
+              </span>}
+            </button>)}
+          </div>}
+        </div>}
+      </div>}
     </div>
     {error && <p role="alert">{error}</p>}
     {view && view.nodes.length === 0 && <p>记忆库里还没有可展示的记忆。</p>}
@@ -451,8 +774,15 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
         onLostPointerCapture={() => { dragRef.current = null }}
         onPointerCancel={() => { dragRef.current = null; pointerRef.current = null; setPointerInside(false); updateHover(null) }}
       />
-      <p className="dam-wh-graph-hint" aria-live="polite" aria-atomic="true">{hovered?.title ?? hovered?.name ?? '\u00a0'}</p>
-      <p className="dam-wh-note">拖拽旋转、滚轮缩放、点击节点跳到该条记忆；颜色按类型区分。该视图只读，不会修改或合并任何记忆。</p>
+      <p className="dam-wh-graph-hint" aria-live="polite" aria-atomic="true">
+        {hovered ? <>
+          <i className="dam-wh-scope-dot" style={{ background: hoveredColor }} aria-hidden="true" />
+          <span className="dam-wh-graph-hint-origin">{hoveredOrigin}</span>
+          <span aria-hidden="true">·</span>
+          <span className="dam-wh-graph-hint-title">{hovered.title ?? hovered.name}</span>
+        </> : '\u00a0'}
+      </p>
+      <p className="dam-wh-note">拖拽旋转、滚轮缩放、点击节点跳到该条记忆；全局记忆为蓝色，蓝色双圈表示个人画像类别，连线只表示内容关联。各项目使用不同颜色，点击图例可聚焦来源。该视图只读。</p>
     </>}
   </section>
 }
@@ -569,7 +899,8 @@ interface MergeHistoryEntry { id: string; target: string; title: string; at: str
 export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const scope: Scope = 'user'
   const sessionId = ''
-  const [query, setQuery] = useState(''), [status, setStatus] = useState(''), [type, setType] = useState('')
+  const [query, setQuery] = useState(''), [status, setStatus] = useState(''), [type, setType] = useState(''), [sourceFilter, setSourceFilter] = useState('')
+  const [knownSources, setKnownSources] = useState<SourceSummaryView[]>([])
   const [offset, setOffset] = useState(0), [refresh, setRefresh] = useState(0)
   const [pageSize, setPageSize] = useState(() => pageSizeForHeight(window.innerHeight))
   const pageSizeRef = useRef(pageSize)
@@ -602,7 +933,8 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const [migration, setMigration] = useState<{ legacyFiles: number; targetFiles: number; guidance: string } | null>(null)
   const [backupInfo, setBackupInfo] = useState<{ enabled: boolean; intervalHours: number; keep: number; last: { createdAt: string; files: number } | null } | null>(null)
   const [panel, setPanel] = useState<PanelKind | null>(null)
-  const [graphOpen, setGraphOpen] = useState(true)
+  const [defaultView, setDefaultView] = useState<LandingView>(savedLandingView)
+  const [graphOpen, setGraphOpen] = useState(() => savedLandingView() === 'graph')
   const [draftReturnToGraph, setDraftReturnToGraph] = useState(false)
   const [graphPick, setGraphPick] = useState<GraphPick | null>(null)
   const [arcOpen, setArcOpen] = useState(false)
@@ -618,6 +950,8 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const [summaryOpen, setSummaryOpen] = useState(false)
   const [summarySessions, setSummarySessions] = useState<SummarySession[] | null>(null)
   const [summaryDiag, setSummaryDiag] = useState<SummaryDiagnostics | null>(null)
+  const [summaryModelState, setSummaryModelState] = useState<SummarizeModelStateView | null>(null)
+  const [summaryModelSaving, setSummaryModelSaving] = useState(false)
   const [summaryRunning, setSummaryRunning] = useState<string | null>(null)
   const [summaryNote, setSummaryNote] = useState('')
   /** 过滤条件变化才清空列表；分页和窗口尺寸变化继续显示当前卡片。 */
@@ -800,6 +1134,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       if (mergeRows) closeMerge()
       if (status) setStatus('')
       if (type) setType('')
+      if (sourceFilter) setSourceFilter('')
       if (searchOpen) setSearchOpen(false)
       if (settingsOpen) {
         fadePopover(settingsRef.current?.querySelector<HTMLElement>('.dam-wh-settings-menu') ?? null)
@@ -820,7 +1155,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown) }
-  }, [historyOpen, closeHistory, closePanel, closeMerge, fadePopover, draft, draftReturnToGraph, mergeRows, status, type, searchOpen, settingsOpen, filterOpen, summaryOpen, panel])
+  }, [historyOpen, closeHistory, closePanel, closeMerge, fadePopover, draft, draftReturnToGraph, mergeRows, status, type, sourceFilter, searchOpen, settingsOpen, filterOpen, summaryOpen, panel])
   useEffect(() => {
     if (draft && !editorWasOpenRef.current) editorFocusPendingRef.current = true
     if (!draft && editorWasOpenRef.current) {
@@ -851,7 +1186,8 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   }
   useEffect(() => {
     let live = true
-    const filterKey = JSON.stringify([query, status, type, graphPick?.sourceId ?? '', graphPick?.name ?? ''])
+    const activeSourceId = graphPick?.sourceId ?? sourceFilter
+    const filterKey = JSON.stringify([query, status, type, activeSourceId, graphPick?.name ?? ''])
     const switchedFilter = lastListFilterRef.current !== filterKey
     lastListFilterRef.current = filterKey
     if (switchedFilter) setData(null)
@@ -861,6 +1197,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       && (offset + pageSize <= result.offset + result.records.length || result.offset + result.records.length >= result.total))?.[1]
     if (cached) {
       setData(cached)
+      if (cached.sources) setKnownSources(cached.sources)
       setDisplayedOffset(offset)
       setLoading(false)
       return () => { live = false }
@@ -869,33 +1206,34 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     // 换页时保留上一页，直到新批次到齐；一次读取当前页和相邻页。
     const key = `${prefix}${offset}`
     const pending = prefetchingRef.current.get(key)
-    const load = pending ?? request('groups.all', { query, status, type, offset, limit: LIST_BATCH_SIZE, ...(graphPick?.sourceId ? { sourceId: graphPick.sourceId } : {}) })
+    const load = pending ?? request('groups.all', { query, status, type, offset, limit: LIST_BATCH_SIZE, ...(activeSourceId ? { sourceId: activeSourceId } : {}) })
       .then(value => ({ ...(value as ListResult), offset, limit: LIST_BATCH_SIZE }))
     void load.then(result => {
       if (!live) return
       listCacheRef.current.set(key, result)
       if (listCacheRef.current.size > 4) listCacheRef.current.delete(listCacheRef.current.keys().next().value!)
       setData(result)
+      if (result.sources) setKnownSources(result.sources)
       setDisplayedOffset(offset)
       setLoading(false)
     }).catch(err => { if (live) { setError(message(err)); setLoading(false) } })
     return () => { live = false }
-  }, [request, query, status, type, offset, pageSize, refresh, graphPick?.sourceId])
+  }, [request, query, status, type, sourceFilter, offset, pageSize, refresh, graphPick?.sourceId])
   useEffect(() => {
     if (!data || loading || graphPick || displayedOffset !== offset) return
     const end = data.offset + data.records.length
     if (data.records.length < data.limit || end >= data.total || end - (offset + pageSize) >= pageSize) return
-    const filterKey = JSON.stringify([query, status, type, '', ''])
+    const filterKey = JSON.stringify([query, status, type, sourceFilter, ''])
     const key = `${filterKey}|${refresh}|${end}`
     if (listCacheRef.current.has(key) || prefetchingRef.current.has(key)) return
-    const pending = request('groups.all', { query, status, type, offset: end, limit: LIST_BATCH_SIZE })
+    const pending = request('groups.all', { query, status, type, offset: end, limit: LIST_BATCH_SIZE, ...(sourceFilter ? { sourceId: sourceFilter } : {}) })
       .then(value => ({ ...(value as ListResult), offset: end, limit: LIST_BATCH_SIZE }))
     prefetchingRef.current.set(key, pending)
     void pending.then(result => {
       listCacheRef.current.set(key, result)
       if (listCacheRef.current.size > 4) listCacheRef.current.delete(listCacheRef.current.keys().next().value!)
     }).catch(() => {}).finally(() => { prefetchingRef.current.delete(key) })
-  }, [data, loading, graphPick, displayedOffset, offset, pageSize, query, status, type, refresh, request])
+  }, [data, loading, graphPick, displayedOffset, offset, pageSize, query, status, type, sourceFilter, refresh, request])
   useEffect(() => { setArchives(null); setAudit(null); setMergeRows(null); setMergePick([]); setAutoMerge(null); setQuality(null); setDeleting(null) }, [scope, sessionId])
   useEffect(() => {
     let live = true
@@ -973,25 +1311,47 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   async function loadSummarySessions(): Promise<void> {
     setSummaryNote('')
     try {
-      const result = await request('consolidation.sessions', { limit: 3 }, 'GET') as { sessions: SummarySession[]; diagnostics?: SummaryDiagnostics }
+      const result = await request('consolidation.sessions', { limit: 3 }, 'GET') as { sessions: SummarySession[]; diagnostics?: SummaryDiagnostics; modelState?: SummarizeModelStateView }
       setSummarySessions(result.sessions)
       setSummaryDiag(result.diagnostics ?? null)
+      if (result.modelState !== undefined) setSummaryModelState(result.modelState)
     } catch (err) {
       setSummarySessions([])
       setSummaryNote(message(err))
+    }
+  }
+  async function updateSummaryModel(rawValue: string): Promise<void> {
+    setSummaryModelSaving(true)
+    setSummaryNote('')
+    try {
+      const decoded = rawValue === '' ? null : decodeModelOption(rawValue)
+      const next = await request('consolidation.modelSet', decoded ? { provider: decoded.provider, model: decoded.model } : { provider: null, model: null }, 'POST') as SummarizeModelStateView
+      setSummaryModelState(next)
+      setSummaryNote(next.settingsSelection
+        ? `已保存总结模型：${next.settingsSelection.provider} / ${next.settingsSelection.model}`
+        : next.configSelection
+          ? `已清除面板覆盖，恢复使用插件配置：${next.configSelection.provider} / ${next.configSelection.model}`
+          : '已切回跟随当前会话模型。')
+      reload()
+    } catch (err) {
+      setSummaryNote(message(err))
+    } finally {
+      setSummaryModelSaving(false)
     }
   }
   async function runSummary(id: string): Promise<void> {
     setSummaryRunning(id)
     setSummaryNote('正在总结…')
     try {
-      const result = await request('consolidation.run', { sessionId: id }, 'POST') as { ok: boolean; written?: number; reason?: string; skipDetail?: SkipBreakdownView }
+      const result = await request('consolidation.run', { sessionId: id }, 'POST') as { ok: boolean; written?: number; reason?: string; model?: string; skipDetail?: SkipBreakdownView }
       const note = result.ok
         ? result.written === 0 ? zeroWriteFeedback(result.reason, result.skipDetail)
           : result.written === undefined ? '总结完成，请在列表里确认是否有新记忆。' : `已写入 ${result.written} 条记忆，可在列表里查看。`
-        : result.reason === 'partial-write-failed' && typeof result.written === 'number'
-          ? `部分写入后中断（已写入 ${result.written} 条）；会话已保留，排查存储后可安全重试去重。`
-          : (SUMMARY_REASONS[result.reason ?? ''] ?? '没有可写入的内容。')
+        : result.reason === 'configured-model-unavailable'
+          ? `指定的总结模型${result.model ? `（${result.model}）` : ''}当前不可用，已暂停总结以避免误用当前会话模型，请在上方重新选择。`
+          : result.reason === 'partial-write-failed' && typeof result.written === 'number'
+            ? `部分写入后中断（已写入 ${result.written} 条）；会话已保留，排查存储后可安全重试去重。`
+            : (SUMMARY_REASONS[result.reason ?? ''] ?? '没有可写入的内容。')
       await loadSummarySessions()
       setSummaryNote(note)
       reload()
@@ -1001,27 +1361,87 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       setSummaryRunning(null)
     }
   }
-  const renderSummaryMenu = (): ReactNode => features.autoSummarize ? <details className="dam-wh-filter" ref={summaryRef} onToggle={event => {
-    const open = (event.target as HTMLDetailsElement).open
-    setSummaryOpen(open)
-    if (open) void loadSummarySessions()
-  }}>
-    <summary className="dam-wh-btn" onClick={() => { if (summaryRef.current?.open) fadePopover(summaryRef.current.querySelector<HTMLElement>('.dam-wh-filter-menu')) }}>总结{summaryRunning ? ' · 进行中' : ''}</summary>
-    <div className="dam-wh-filter-menu dam-wh-summary-menu" role="group" aria-label="选择要总结的会话">
-      <div className="dam-wh-summary-head">
-        <p className="dam-wh-note">选一个最近活跃的会话，立即把尚未摘要的对话整理成记忆。</p>
-        <button className="dam-wh-icon-btn" aria-label="刷新总结会话" title="刷新" disabled={summaryRunning !== null} onClick={() => { void loadSummarySessions() }}><RefreshIcon /></button>
+  const renderSummaryMenu = (): ReactNode => {
+    if (!features.autoSummarize) return null
+    const modelGroups: Array<{ provider: string; providerName: string; models: AvailableModelView[] }> = []
+    if (summaryModelState) {
+      const byProvider = new Map<string, { provider: string; providerName: string; models: AvailableModelView[] }>()
+      for (const item of summaryModelState.availableModels) {
+        let group = byProvider.get(item.provider)
+        if (!group) {
+          group = { provider: item.provider, providerName: item.providerName || item.provider, models: [] }
+          byProvider.set(item.provider, group)
+          modelGroups.push(group)
+        }
+        group.models.push(item)
+      }
+    }
+    const selectedModelValue = summaryModelState?.settingsSelection
+      ? encodeModelOption(summaryModelState.settingsSelection.provider, summaryModelState.settingsSelection.model)
+      : ''
+    const selectedMissingFromCatalog = Boolean(
+      summaryModelState?.settingsSelection
+      && !summaryModelState.availableModels.some(
+        item => item.provider === summaryModelState.settingsSelection!.provider && item.id === summaryModelState.settingsSelection!.model,
+      ),
+    )
+    const defaultOptionLabel = summaryModelState?.configSelection
+      ? `跟随插件配置（${summaryModelState.configSelection.provider} / ${summaryModelState.configSelection.model}）`
+      : '跟随当前会话模型'
+    return <details className="dam-wh-filter" ref={summaryRef} onToggle={event => {
+      const open = (event.target as HTMLDetailsElement).open
+      setSummaryOpen(open)
+      if (open) void loadSummarySessions()
+    }}>
+      <summary className="dam-wh-btn" onClick={() => { if (summaryRef.current?.open) fadePopover(summaryRef.current.querySelector<HTMLElement>('.dam-wh-filter-menu')) }}>总结{summaryRunning ? ' · 进行中' : ''}</summary>
+      <div className="dam-wh-filter-menu dam-wh-summary-menu" role="group" aria-label="选择要总结的会话">
+        <div className="dam-wh-summary-head">
+          <p className="dam-wh-note">选一个最近活跃的会话，立即把尚未摘要的对话整理成记忆。</p>
+          <button className="dam-wh-icon-btn" aria-label="刷新总结会话" title="刷新" disabled={summaryRunning !== null || summaryModelSaving} onClick={() => { void loadSummarySessions() }}><RefreshIcon /></button>
+        </div>
+        {summaryModelState && <div className="dam-wh-summary-model">
+          <div className="dam-wh-field-label">
+            <span>总结模型</span>
+            <SoftSelect
+              ariaLabel="总结模型"
+              disabled={busy || summaryRunning !== null || summaryModelSaving}
+              value={selectedModelValue}
+              options={[
+                { value: '', label: defaultOptionLabel },
+                ...(selectedMissingFromCatalog && summaryModelState.settingsSelection
+                  ? [{ value: selectedModelValue, label: `当前不可用：${summaryModelState.settingsSelection.provider} / ${summaryModelState.settingsSelection.model}` }]
+                  : []),
+                ...modelGroups.flatMap(group => group.models.map(item => ({
+                  value: encodeModelOption(item.provider, item.id),
+                  label: item.name === item.id ? item.name : `${item.name} (${item.id})`,
+                  group: group.providerName,
+                }))),
+              ]}
+              onChange={next => { void updateSummaryModel(next) }}
+            />
+          </div>
+          {!summaryModelState.effectiveModelAvailable && summaryModelState.effectiveModel ? (
+            <p className="dam-wh-summary-warn" role="alert">所选模型（{summaryModelState.effectiveModel.provider} / {summaryModelState.effectiveModel.model}）当前不可用，已暂停总结以避免误用当前会话模型，请重新选择或切回跟随会话。</p>
+          ) : summaryModelState.effectiveSource === 'settings' && summaryModelState.effectiveModel ? (
+            <p className="dam-wh-note">自动与手动总结均使用此模型（已保存至 settings.json）。</p>
+          ) : summaryModelState.effectiveSource === 'config' && summaryModelState.effectiveModel ? (
+            <p className="dam-wh-note">当前由插件配置指定：{summaryModelState.effectiveModel.provider} / {summaryModelState.effectiveModel.model}。</p>
+          ) : (
+            <p className="dam-wh-note">{summaryModelState.availableModels.length > 0 ? '默认跟随当前会话模型；可单独锁定低成本模型。' : '默认跟随当前会话模型（当前宿主未列出可选模型）。'}</p>
+          )}
+          {summaryModelState.warning && <p className="dam-wh-summary-warn">{summaryModelState.warning}</p>}
+        </div>}
+        {summarySessions === null && <p role="status">正在读取会话…</p>}
+        {summarySessions?.length === 0 && <p role="status">没有可总结的活跃会话。只有在宿主内存里、且包含对话内容的会话才会列出。{summaryDiag && `（内存中 ${summaryDiag.captures} 个会话、${summaryDiag.routes} 个有模型路由、${summaryDiag.agents} 个活跃代理）`}</p>}
+        {summarySessions?.map(row => <button key={row.id} className="dam-wh-btn dam-wh-summary-row" title={row.cwd} disabled={busy || summaryRunning !== null} onClick={() => { void runSummary(row.id) }}>
+          <span className="dam-wh-summary-cwd">{sessionLabel(row)}</span>
+          <span className="dam-wh-summary-meta">{summaryRunning === row.id ? '总结中…' : `${relativeActivity(row.lastActivityAt)} · ${row.lines} 行未固化`}</span>
+          {row.lastFailure && <span className="dam-wh-summary-warn">{sessionFailureHint(row.lastFailure)}</span>}
+        </button>)}
+        {summaryNote && <p className="dam-wh-note" role="status">{summaryNote}</p>}
       </div>
-      {summarySessions === null && <p role="status">正在读取会话…</p>}
-      {summarySessions?.length === 0 && <p role="status">没有可总结的活跃会话。只有在宿主内存里、且包含对话内容的会话才会列出。{summaryDiag && `（内存中 ${summaryDiag.captures} 个会话、${summaryDiag.routes} 个有模型路由、${summaryDiag.agents} 个活跃代理）`}</p>}
-      {summarySessions?.map(row => <button key={row.id} className="dam-wh-btn dam-wh-summary-row" title={row.cwd} disabled={busy || summaryRunning !== null} onClick={() => { void runSummary(row.id) }}>
-        <span className="dam-wh-summary-cwd">{sessionLabel(row)}</span>
-        <span className="dam-wh-summary-meta">{summaryRunning === row.id ? '总结中…' : `${relativeActivity(row.lastActivityAt)} · ${row.lines} 行未固化`}</span>
-        {row.lastFailure && <span className="dam-wh-summary-warn">{sessionFailureHint(row.lastFailure)}</span>}
-      </button>)}
-      {summaryNote && <p className="dam-wh-note" role="status">{summaryNote}</p>}
-    </div>
-  </details> : null
+    </details>
+  }
   const editor = draft ? (
     <section ref={editorRef} aria-label="记忆编辑器" className="dam-wh-group dam-wh-editor">
     <h2>编辑</h2>
@@ -1062,6 +1482,11 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       <details className="dam-wh-settings" ref={settingsRef} onToggle={event => setSettingsOpen((event.target as HTMLDetailsElement).open)}>
         <summary className="dam-wh-icon-btn" aria-label="设置" title="设置" onClick={() => { if (settingsRef.current?.open) { fadePopover(settingsRef.current.querySelector<HTMLElement>('.dam-wh-settings-menu')); if (panel) closePanel() } }}><GearIcon /></summary>
         <div className="dam-wh-settings-menu" role="group" aria-label="设置菜单">
+          {features.graph && <button className="dam-wh-btn" title="选择下次打开记忆页时显示的页面" onClick={() => {
+            const next = defaultView === 'graph' ? 'list' : 'graph'
+            setDefaultView(next)
+            try { window.localStorage.setItem(LANDING_VIEW_KEY, next) } catch { /* 本次仍可切换，受限环境下不持久化 */ }
+          }}>默认入口：{defaultView === 'graph' ? '关系图' : '完整记忆'}</button>}
           <button className="dam-wh-btn" disabled={busy} onClick={() => openPanel('storage')}>存储</button>
           <button className="dam-wh-btn" disabled={busy} onClick={() => openPanel('archive')}>查看归档</button>
           <button className="dam-wh-btn" disabled={busy} onClick={() => openPanel('audit')}>查看组装审计</button>
@@ -1109,7 +1534,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     </div>}
     {graphOpen && data && features.graph ? <>
       <div className="dam-wh-toolbar dam-wh-toolbar--primary">
-        <button className="dam-wh-btn" disabled={busy} onClick={() => { setGraphOpen(false); setQuery(''); setStatus(''); setType(''); setOffset(0) }}>查看完整记忆</button>
+        <button className="dam-wh-btn" disabled={busy} onClick={() => { setGraphOpen(false); setQuery(''); setStatus(''); setType(''); setSourceFilter(''); setOffset(0) }}>查看完整记忆</button>
         <button className="dam-wh-btn" disabled={busy || !!graphPick || (draft !== null && draft.expectedRevision !== null) || (data.storage.readOnly && !(draft !== null && draft.expectedRevision === null))} onClick={() => {
           if (draft && draft.expectedRevision === null) { cancelDraft(); return }
           rememberFocus(); setDraftReturnToGraph(true); setGraphOpen(false); setArcOpen(false); setDraft({ row: { name: '', description: '', type: 'reference', status: 'candidate', revision: '', scope: 'user', sourceId: 'user' }, scope: 'user', sourceId: 'user', body: '', expectedRevision: null })
@@ -1117,7 +1542,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         {renderSummaryMenu()}
         {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcReturnToGraph(true); setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
       </div>
-      <MemoryGraphView request={request} refresh={refresh} onPick={node => { setGraphOpen(false); setData(null); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, sourceId: node.sourceId }); setMergeRows(null); setMergePick([]); setMergeNote(''); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} />
+      <MemoryGraphView request={request} refresh={refresh} sources={data.sources ?? knownSources} onPick={node => { setGraphOpen(false); setData(null); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, sourceId: node.sourceId }); setMergeRows(null); setMergePick([]); setMergeNote(''); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} />
       </> : arcOpen ? <MemoryArcView request={request} refresh={refresh} target={target} onPick={entry => {
         setArcOpen(false)
         setData(null)
@@ -1131,7 +1556,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       {data.audit.degraded && <p role="alert">审计已降级，记录可能不完整。请检查存储与锁状态。</p>}
       {data.issues.length > 0 && <p role="alert">有 {data.issues.length} 项文件或存储异常，未将异常内容当作有效记忆。</p>}
       {!graphPick && <div className="dam-wh-toolbar dam-wh-toolbar--primary">
-        <button className="dam-wh-btn" disabled={busy || !!draft} onClick={() => { setGraphPick(null); setGraphOpen(true); setArcOpen(false); setQuery(''); setStatus(''); setType(''); setOffset(0) }}>返回关系图</button>
+        <button className="dam-wh-btn" disabled={busy || !!draft} onClick={() => { setGraphPick(null); setGraphOpen(true); setArcOpen(false); setQuery(''); setStatus(''); setType(''); setSourceFilter(''); setOffset(0) }}>返回关系图</button>
         <button className="dam-wh-btn" disabled={busy || !!graphPick || (draft !== null && draft.expectedRevision !== null) || (data.storage.readOnly && !(draft !== null && draft.expectedRevision === null))} onClick={() => {
           if (draft && draft.expectedRevision === null) { cancelDraft(); return }
           rememberFocus(); setDraftReturnToGraph(false); setGraphOpen(false); setArcOpen(false); setDraft({ row: { name: '', description: '', type: 'reference', status: 'candidate', revision: '', scope: 'user', sourceId: 'user' }, scope: 'user', sourceId: 'user', body: '', expectedRevision: null })
@@ -1154,10 +1579,51 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
           setMergeRows(rows)
           setMergePick(rows.filter(row => row.similarity >= 0.8).map(row => row.key))
         }, false) }}>{mergeRows ? '重复与合并：收起' : '重复与合并'}</button>}
-        <details className="dam-wh-filter" ref={filterRef} onToggle={event => setFilterOpen((event.target as HTMLDetailsElement).open)}><summary className="dam-wh-btn" onClick={() => { if (filterRef.current?.open) fadePopover(filterRef.current.querySelector<HTMLElement>('.dam-wh-filter-menu')) }}>筛选{type ? ' · 已启用' : ''}</summary>
-          <div className="dam-wh-filter-menu">
-            <label><span className="dam-wh-visually-hidden">类型</span><select aria-label="筛选类型" value={type} onChange={event => { setType(event.target.value); setOffset(0) }}><option value="">全部类型</option>{MEMORY_TYPE_OPTIONS.map(t => <option key={t} value={t}>{typeLabels[t] ?? t}</option>)}</select></label>
-            {type && <button className="dam-wh-btn" disabled={busy} onClick={() => { setType(''); setOffset(0) }}>清除筛选</button>}
+        <details className="dam-wh-filter" ref={filterRef} onToggle={event => setFilterOpen((event.target as HTMLDetailsElement).open)}><summary className="dam-wh-btn" onClick={() => { if (filterRef.current?.open) fadePopover(filterRef.current.querySelector<HTMLElement>('.dam-wh-filter-menu')) }}>筛选{sourceFilter ? ' · 已启用' : ''}</summary>
+          <div className="dam-wh-filter-menu dam-wh-filter-menu--combined">
+            {(() => {
+              const sources = data.sources ?? knownSources
+              const userSource = sources.find(item => item.scope === 'user')
+              const projectSources = sources.filter(item => item.scope === 'project')
+              const totalSources = sources.reduce((sum, item) => sum + item.count, 0)
+              const projectTotal = projectSources.reduce((sum, item) => sum + item.count, 0)
+              const isProjectFilter = sourceFilter === 'project' || (sourceFilter !== '' && sourceFilter !== 'user')
+              const scopeSelectValue = isProjectFilter ? 'project' : sourceFilter
+              return <>
+                <div className="dam-wh-field-label">
+                  <span>来源</span>
+                  <SoftSelect
+                    ariaLabel="筛选来源"
+                    disabled={busy}
+                    value={scopeSelectValue}
+                    options={[
+                      { value: '', label: sources.length > 0 ? `全部来源（${totalSources}）` : '全部来源' },
+                      { value: 'user', label: userSource ? `全局记忆（${userSource.count}）` : '全局记忆' },
+                      { value: 'project', label: `全部项目（${projectTotal}）` },
+                    ]}
+                    onChange={next => { setSourceFilter(next); setOffset(0) }}
+                  />
+                </div>
+                {isProjectFilter && <div className="dam-wh-field-label">
+                  <span>项目</span>
+                  <SoftSelect
+                    ariaLabel="筛选项目"
+                    disabled={busy}
+                    value={sourceFilter}
+                    options={[
+                      { value: 'project', label: `全部项目（${projectTotal}）` },
+                      ...projectSources.map(item => ({
+                        value: item.sourceId,
+                        label: `项目 · ${item.label}（${item.count}）`,
+                        title: item.path,
+                      })),
+                    ]}
+                    onChange={next => { setSourceFilter(next); setOffset(0) }}
+                  />
+                </div>}
+              </>
+            })()}
+            {sourceFilter && <button className="dam-wh-btn" disabled={busy} onClick={() => { setSourceFilter(''); setOffset(0) }}>清除筛选</button>}
           </div>
         </details>
         {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcReturnToGraph(false); setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
@@ -1251,10 +1717,21 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       </section>}
       {editor && draft && draft.expectedRevision === null && editor}
       {!visibleRecords.length && <p role="status">{graphPick ? '此记忆当前未出现在记忆库中。' : '记忆库或当前筛选条件下没有记忆。'}</p>}
-      <div className="dam-wh-groups">{visibleRecords.map((row, index) => <article className={`dam-wh-group${!graphPick && index >= pageSize ? ' dam-wh-group--leaving' : ''}`} key={rowKey(row)}>
+      {(() => {
+        const projectColors = buildProjectColorMap(data.sources ?? knownSources, visibleRecords)
+        return <div className="dam-wh-groups">{visibleRecords.map((row, index) => <article className={`dam-wh-group${!graphPick && index >= pageSize ? ' dam-wh-group--leaving' : ''}`} data-scope={row.scope ?? 'user'} data-project-color={row.scope === 'project' ? String(projectColorIndex(row.sourceId, projectColors)) : undefined} key={rowKey(row)}>
         <div style={{ padding: 14 }}>
           <h2 style={{ margin: '0 0 6px', fontSize: 15 }}>{row.title || row.name}</h2><p className="dam-wh-desc">{row.description}</p>
-          <p><span className="dam-wh-badge dam-wh-badge--cand">{statusLabels[row.status] ?? row.status}</span> {row.topic && <span className="dam-wh-badge">主题：{row.topic}</span>} {row.pinned && '置顶'} {row.supersededBy && `被 ${row.supersededBy} 取代`} {row.supersedes && `取代了 ${row.supersedes}`}</p>
+          <p className="dam-wh-card-meta">
+            {row.scope === 'project'
+              ? <span className="dam-wh-badge dam-wh-badge--scope-project" title={row.originPath ?? row.origin ?? row.sourceId}>项目 · {row.origin || row.sourceId || '未命名项目'}</span>
+              : <span className="dam-wh-badge dam-wh-badge--scope-user">全局记忆</span>}
+            <span className="dam-wh-badge dam-wh-badge--cand">{statusLabels[row.status] ?? row.status}</span>
+            {row.topic && <span className="dam-wh-badge">主题：{row.topic}</span>}
+            {row.pinned && <span>置顶</span>}
+            {row.supersededBy && <span>被 {row.supersededBy} 取代</span>}
+            {row.supersedes && <span>取代了 {row.supersedes}</span>}
+          </p>
           {row.scope !== 'project' && qualityIssues.get(row.name) && <ul className="dam-wh-note" aria-label={`${row.name} 的质量提示`}>{qualityIssues.get(row.name)!.map(item => <li key={item.code}>{item.severity === 'warn' ? '警告' : '提示'}：{item.message} {item.hint}</li>)}</ul>}
           <div className="dam-wh-toolbar">
             <button className="dam-wh-btn" disabled={busy || (!!draft && rowKey(draft.row) !== rowKey(row))} onClick={() => { if (draft && rowKey(draft.row) === rowKey(row)) cancelDraft(); else edit(row) }}>{draft && rowKey(draft.row) === rowKey(row) ? '查看 / 编辑：取消' : '查看 / 编辑'}</button>
@@ -1267,6 +1744,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
           </div>
           {editor && draft && draft.expectedRevision !== null && rowKey(draft.row) === rowKey(row) && editor}
         </div></article>)}</div>
+      })()}
       {editor && draft && draft.expectedRevision !== null && !data.records.some(record => rowKey(record) === rowKey(draft!.row)) && <>{editor}</>}
       {!graphPick && <div className="dam-wh-toolbar"><button disabled={busy || loading || offset === 0} onClick={() => setOffset(n => Math.max(0, n - pageSize))}>上一页</button><span>第 {Math.floor(offset / pageSize) + 1} 页 / 共 {Math.max(1, Math.ceil(data.total / pageSize))} 页</span><button disabled={busy || loading || offset + pageSize >= data.total} onClick={() => setOffset(n => n + pageSize)}>下一页</button>{loading && <span className="dam-wh-note" role="status">正在载入下一组…</span>}</div>}
     </>}
@@ -1281,6 +1759,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
           <p>审计保留：{data.audit.retentionDays} 天 / {data.audit.maxBytes} 字节；待写：{data.audit.pending}；本进程丢失：{data.audit.dropped}。</p>
           <p>宿主调度：{data.schedule?.available ? '已连接（任务提醒走原生“自动化任务”）' : '不可用：memory_remind 会明确报错'}。</p>
           <p>会话总结（手动与自动）：{data.consolidation?.enabled ? `自动已开启，${idleCadenceLabel(data.consolidation.idleMinutes)}${data.consolidation.runs > 0 ? `；最近一次 ${data.consolidation.lastAt ? new Date(data.consolidation.lastAt).toLocaleString() : '—'}${triggerLabel(data.consolidation.lastTrigger) ? `（${triggerLabel(data.consolidation.lastTrigger)}）` : ''}：${consolidationOutcomeLabel(data.consolidation.lastOutcome, data.consolidation.lastReason)}，写入 ${data.consolidation.lastCreated + data.consolidation.lastUpdated + (data.consolidation.lastSuperseded ?? 0)} 条候选，跳过 ${data.consolidation.lastSkipped} 条${data.consolidation.lastMaxTokens ? `，上限 ${data.consolidation.lastMaxTokens}` : ''}（累计写入 ${data.consolidation.totals?.written ?? 0}）` : ''}。` : '自动未开启（config `autoSummarize`）。'}</p>
+          {data.consolidation?.modelStrategy && <p>总结模型：{summarizeModelStrategyLabel(data.consolidation.modelStrategy)}。</p>}
           {data.consolidation?.recentRuns && data.consolidation.recentRuns.length > 0 && <details className="dam-wh-consolidation-runs"><summary>最近总结运行记录（{data.consolidation.recentRuns.length} 条）</summary>
             <p className="dam-wh-note">仅本地保存摘要计数，不含对话原文；自动保留 {data.consolidation.retentionDays ?? 30} 天、最多 50 条。</p>
             <ul>{data.consolidation.recentRuns.map((item, idx) => <li key={`${item.at}:${idx}`}>
