@@ -8,6 +8,12 @@ interface GraphNodeView { name: string; title: string; type: string; scope: stri
 interface GraphEdgeView { from: string; to: string; score: number }
 interface GraphView { nodes: GraphNodeView[]; edges: GraphEdgeView[]; thresholds: { weak: number; strong: number } }
 interface GraphPick { scope: Scope; name: string; sourceId?: string }
+type LandingView = 'graph' | 'list'
+const LANDING_VIEW_KEY = 'dsh-auto-memory-wh:landing-view'
+function savedLandingView(): LandingView {
+  try { return window.localStorage.getItem(LANDING_VIEW_KEY) === 'list' ? 'list' : 'graph' }
+  catch { return 'graph' }
+}
 interface Row { name: string; scope?: Scope; sourceId?: string; origin?: string; originPath?: string; title?: string; description: string; type: string; body?: string; revision: string; status: string; pinned?: boolean; disabled?: boolean; trustReason?: string; supersededBy?: string; supersedes?: string; topic?: string; dueAt?: number; remindAt?: number; priority?: number; taskStatus?: string }
 interface SourceSummaryView { sourceId: string; scope: Scope; label: string; path?: string; count: number }
 interface SummarizeModelRefView { provider: string; model: string }
@@ -572,6 +578,16 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
         ctx.globalAlpha = hit ? (0.85 + Math.min(0.15, Math.max(0, point.scale - 0.6))) : 0.16
         ctx.fill()
         ctx.globalAlpha = 1
+        // 同属个人画像只用外圈标记类别；画布中的连线仍须由内容证据支持。
+        if (node.scope === 'user' && node.type === 'user') {
+          ctx.beginPath()
+          ctx.arc(point.x, point.y, radius + 3, 0, Math.PI * 2)
+          ctx.strokeStyle = USER_SCOPE_COLOR
+          ctx.lineWidth = 1.3
+          ctx.globalAlpha = hit ? 0.75 : 0.12
+          ctx.stroke()
+          ctx.globalAlpha = 1
+        }
         if (active) {
           ctx.strokeStyle = '#1f2328'
           ctx.lineWidth = 1.6
@@ -658,7 +674,7 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
   const hoveredOrigin = hovered
     ? (hovered.scope === 'project'
       ? `项目 · ${labelBySourceId.get(hovered.sourceId ?? '') ?? (hovered.sourceId ?? '项目').replace(/^--|--$/g, '')}`
-      : '全局记忆')
+      : hovered.type === 'user' ? '个人画像 · 全局记忆' : '全局记忆')
     : ''
 
   return <section aria-label="关系图" className="dam-wh-graph">
@@ -766,7 +782,7 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
           <span className="dam-wh-graph-hint-title">{hovered.title ?? hovered.name}</span>
         </> : '\u00a0'}
       </p>
-      <p className="dam-wh-note">拖拽旋转、滚轮缩放、点击节点跳到该条记忆；全局记忆为蓝色，各项目使用不同高对比度颜色区分，点击图例可高亮聚焦单个来源。该视图只读，不会修改或合并任何记忆。</p>
+      <p className="dam-wh-note">拖拽旋转、滚轮缩放、点击节点跳到该条记忆；全局记忆为蓝色，蓝色双圈表示个人画像类别，连线只表示内容关联。各项目使用不同颜色，点击图例可聚焦来源。该视图只读。</p>
     </>}
   </section>
 }
@@ -917,7 +933,8 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
   const [migration, setMigration] = useState<{ legacyFiles: number; targetFiles: number; guidance: string } | null>(null)
   const [backupInfo, setBackupInfo] = useState<{ enabled: boolean; intervalHours: number; keep: number; last: { createdAt: string; files: number } | null } | null>(null)
   const [panel, setPanel] = useState<PanelKind | null>(null)
-  const [graphOpen, setGraphOpen] = useState(true)
+  const [defaultView, setDefaultView] = useState<LandingView>(savedLandingView)
+  const [graphOpen, setGraphOpen] = useState(() => savedLandingView() === 'graph')
   const [draftReturnToGraph, setDraftReturnToGraph] = useState(false)
   const [graphPick, setGraphPick] = useState<GraphPick | null>(null)
   const [arcOpen, setArcOpen] = useState(false)
@@ -1465,6 +1482,11 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       <details className="dam-wh-settings" ref={settingsRef} onToggle={event => setSettingsOpen((event.target as HTMLDetailsElement).open)}>
         <summary className="dam-wh-icon-btn" aria-label="设置" title="设置" onClick={() => { if (settingsRef.current?.open) { fadePopover(settingsRef.current.querySelector<HTMLElement>('.dam-wh-settings-menu')); if (panel) closePanel() } }}><GearIcon /></summary>
         <div className="dam-wh-settings-menu" role="group" aria-label="设置菜单">
+          {features.graph && <button className="dam-wh-btn" title="选择下次打开记忆页时显示的页面" onClick={() => {
+            const next = defaultView === 'graph' ? 'list' : 'graph'
+            setDefaultView(next)
+            try { window.localStorage.setItem(LANDING_VIEW_KEY, next) } catch { /* 本次仍可切换，受限环境下不持久化 */ }
+          }}>默认入口：{defaultView === 'graph' ? '关系图' : '完整记忆'}</button>}
           <button className="dam-wh-btn" disabled={busy} onClick={() => openPanel('storage')}>存储</button>
           <button className="dam-wh-btn" disabled={busy} onClick={() => openPanel('archive')}>查看归档</button>
           <button className="dam-wh-btn" disabled={busy} onClick={() => openPanel('audit')}>查看组装审计</button>

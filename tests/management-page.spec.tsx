@@ -10,8 +10,8 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 let container: HTMLDivElement, root: Root
 const record = { name: 'alpha', title: 'Alpha', description: 'synthetic', body: '<script>unsafe()</script>', type: 'reference', status: 'candidate', revision: 'a'.repeat(64) }
 const listing = { records: [record], total: 1, issues: [], maxBytes: 4096, storage: { root: 'synthetic', formatVersion: 1, readOnly: false, lastBackup: null }, audit: { degraded: false, dropped: 0, pending: 0, maxBytes: 1048576, retentionDays: 7 }, consolidation: { enabled: true, idleMinutes: 60, runs: 3, lastAt: 1794000000000, lastOutcome: 'written', lastCreated: 2, lastUpdated: 0, lastSkipped: 1, totals: { written: 7, skipped: 4 } } }
-beforeEach(() => { vi.stubGlobal('innerHeight', 1440); container = document.createElement('div'); document.body.append(container); root = createRoot(container) })
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+beforeEach(() => { window.localStorage.removeItem('dsh-auto-memory-wh:landing-view'); vi.stubGlobal('innerHeight', 1440); container = document.createElement('div'); document.body.append(container); root = createRoot(container) })
+afterEach(async () => { await act(async () => root.unmount()); container.remove(); window.localStorage.removeItem('dsh-auto-memory-wh:landing-view'); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 async function setup(failure?: string, mergeSkipped: string[] = [], dictionary: typeof zh | typeof en = zh, startOnGraph = false) {
   const request = vi.fn(async (name: string, _data: unknown, _method?: string): Promise<unknown> => {
     if (name === 'sessions.active') return { sessions: [{ id: 's1', cwd: 'synthetic-project' }] }
@@ -764,6 +764,21 @@ describe('header, filters and side drawer (v0.8.2)', () => {
     root = createRoot(container)
     await setup(undefined, [], zh, true)
     expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+  })
+  it('keeps graph as the default and saves a chosen full-list landing view', async () => {
+    await setup(undefined, [], zh, true)
+    expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+    await click('默认入口：关系图')
+    expect(window.localStorage.getItem('dsh-auto-memory-wh:landing-view')).toBe('list')
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    await setup()
+    expect(container.querySelector('[aria-label="关系图"]')).toBeNull()
+    expect(container.textContent).toContain('Alpha')
+    await click('返回关系图')
+    expect(container.querySelector('[aria-label="关系图"]')).not.toBeNull()
+    await click('默认入口：完整记忆')
+    expect(window.localStorage.getItem('dsh-auto-memory-wh:landing-view')).toBe('graph')
   })
   it('refreshes the open graph and Character Arc while rotating the refresh icon once', async () => {
     const request = await setup(undefined, [], zh, true)

@@ -157,15 +157,14 @@ describe('buildGraph', () => {
     expect(buildGraph(records, { threshold: 20 }).edges).toHaveLength(0)
   })
 
-  it('weakly links global user-profile records even when their topics and wording are disjoint', () => {
+  it('does not infer a content link from two disjoint global user-profile records', () => {
     const graph = buildGraph([
       { name: 'user-identity', title: '基本信息', description: '杭州电子科技大学自动化专业', type: 'user', scope: 'user', topic: '身份' },
       { name: 'user-experience', title: '项目经历', description: '激光雷达导航与点云识别', type: 'user', scope: 'user', topic: '项目经历' },
       { name: 'project-note', title: '其他项目', description: '激光无关的普通部署笔记', type: 'project', scope: 'project', sourceId: 'p1', topic: '部署' },
     ], { threshold: 20 })
-    expect(graph.edges).toHaveLength(1)
-    expect([graph.edges[0]!.from, graph.edges[0]!.to].sort()).toEqual(['user:user-experience', 'user:user-identity'])
-    expect(graph.edges[0]!.score).toBe(22)
+    expect(graph.nodes).toHaveLength(3)
+    expect(graph.edges).toHaveLength(0)
   })
 
   it('handles 500 records within the interactive budget', () => {
