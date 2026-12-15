@@ -1,7 +1,7 @@
 /**
  * 侧栏"记忆"入口图标；按钮、标签与选中态由侧栏自身渲染。
- * 1.3.0：换用与 DSH 侧栏原生图标风格统一的标准线性大脑造型（中轴自然贴合、
- * 清晰脑回弧线，16×16 尺寸下辨识度更高），描边用 currentColor 自动跟随主题配色。
+ * 1.3.0：换用几何折线电路大脑造型（外框硬朗对称 + 单中轴 + 内部细折线与方形节点），
+ * 16×16 尺寸下轮廓与电路细节均清晰锐利，自动跟随侧栏 currentColor 配色。
  */
 
 import type { ReactNode } from 'react'
@@ -17,22 +17,26 @@ export function MemoryPanelIcon(_props: PropsRuntime<'sidebar.panellist'>): Reac
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      strokeWidth="1.7"
+      strokeLinecap="square"
+      strokeLinejoin="miter"
+      strokeMiterlimit="3"
       style={{ display: 'block', margin: 'auto' }}
     >
-      {/* 左右大脑半球（中轴 x=12 贴合，避免小尺寸裂成两片） */}
-      <path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z" />
-      <path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z" />
-      {/* 脑回弧线 */}
-      <path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4" />
-      <path d="M17.599 6.5a3 3 0 0 0 .399-1.375" />
-      <path d="M6.003 5.125A3 3 0 0 0 6.401 6.5" />
-      <path d="M3.477 10.896a4 4 0 0 1 .585-.396" />
-      <path d="M19.938 10.5a4 4 0 0 1 .585.396" />
-      <path d="M6 18a4 4 0 0 1-1.967-.516" />
-      <path d="M19.967 17.484A4 4 0 0 1 18 18" />
+      {/* 几何对称大脑外轮廓与单条中轴 */}
+      <path d="M12 6.2 10.5 4.6 H8.3 L6.2 6.7 V7.8 L4.2 9.8 V11.7 L3.4 12.7 V15 L5.6 17.2 H6.9 L8.1 19.3 H10.5 L12 17.7" />
+      <path d="M12 6.2 13.5 4.6 H15.7 L17.8 6.7 V7.8 L19.8 9.8 V11.7 L20.6 12.7 V15 L18.4 17.2 H17.1 L15.9 19.3 H13.5 L12 17.7" />
+      <line x1="12" y1="6.2" x2="12" y2="17.7" />
+      {/* 内部电路折线（略细一档，16px 下清爽不粘连） */}
+      <path d="M4.2 11.6 6.3 11.3 8.8 8.5" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 11.4 H9.9 L7.1 14.8" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 12.5 14.1 12.2 16.3 9.7" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 14 H15.3 L16.9 15.6 19.8 12.7" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+      {/* 四个电路方形节点 */}
+      <rect x="7.8" y="7.5" width="2.1" height="2.1" fill="currentColor" stroke="none" />
+      <rect x="6.1" y="13.8" width="2.1" height="2.1" fill="currentColor" stroke="none" />
+      <rect x="15.3" y="8.7" width="2.1" height="2.1" fill="currentColor" stroke="none" />
+      <rect x="15.8" y="14.5" width="2.1" height="2.1" fill="currentColor" stroke="none" />
     </svg>
   )
 }
