@@ -224,12 +224,27 @@ function consolidationOutcomeLabel(outcome: string | undefined, reason: string |
   return '结果未记录'
 }
 
-const PROJECT_COLOR_SLOTS = 8
+const USER_SCOPE_COLOR = '#3b82f6'
+/** 高对比度项目色板（刻意避开蓝色系，与全局蓝清晰拉开色相；完整记忆卡片与 3D 关系图共用）。 */
+const PROJECT_ACCENT_COLORS = [
+  '#10b981', // 翡翠绿
+  '#f59e0b', // 暖琥珀橙
+  '#e11d48', // 玫瑰红
+  '#a855f7', // 亮紫晶
+  '#ea580c', // 赤陶橘红
+  '#db2777', // 洋红粉
+  '#65a30d', // 橄榄青柠
+  '#0d9488', // 深碧青
+] as const
+const PROJECT_COLOR_SLOTS = PROJECT_ACCENT_COLORS.length
 /** 为不同项目分配稳定且不碰撞的颜色槽位（8 个以内按排序唯一分配，超出循环复用）。 */
-function buildProjectColorMap(sources: readonly SourceSummaryView[], rows: readonly Row[]): Map<string, number> {
+function buildProjectColorMap(
+  sources: readonly SourceSummaryView[],
+  items: ReadonlyArray<{ scope?: string; sourceId?: string }>,
+): Map<string, number> {
   const ids = new Set<string>()
   for (const item of sources) if (item.scope === 'project' && item.sourceId) ids.add(item.sourceId)
-  for (const row of rows) if (row.scope === 'project' && row.sourceId) ids.add(row.sourceId)
+  for (const item of items) if (item.scope === 'project' && item.sourceId) ids.add(item.sourceId)
   const ordered = Array.from(ids).sort((a, b) => a.localeCompare(b))
   const map = new Map<string, number>()
   ordered.forEach((id, index) => { map.set(id, index % PROJECT_COLOR_SLOTS) })
@@ -242,6 +257,10 @@ function projectColorIndex(sourceId: string | undefined, colorMap: Map<string, n
   let hash = 0
   for (let i = 0; i < sourceId.length; i += 1) hash = ((hash * 31) + sourceId.charCodeAt(i)) >>> 0
   return hash % PROJECT_COLOR_SLOTS
+}
+function scopeNodeColor(scope: string | undefined, sourceId: string | undefined, colorMap: Map<string, number>): string {
+  if (scope !== 'project') return USER_SCOPE_COLOR
+  return PROJECT_ACCENT_COLORS[projectColorIndex(sourceId, colorMap)] ?? PROJECT_ACCENT_COLORS[0]
 }
 const MODEL_VALUE_SEP = '\u001f'
 function encodeModelOption(provider: string, model: string): string {
@@ -375,14 +394,12 @@ function SimilarityBar({ value, label = '相似度' }: { value: number; label?: 
   return <div className="dam-wh-bar" role="img" aria-label={`${label} ${percent}%`}><div className="dam-wh-bar-track"><div className="dam-wh-bar-fill" style={{ width: `${percent}%` }} /></div><span className="dam-wh-bar-label">{percent}%</span></div>
 }
 
-const typeColors: Record<string, string> = { user: '#4f7cff', feedback: '#f2994a', project: '#27ae60', reference: '#9b51e0', task: '#eb5757' }
-
-/** v0.10.0：关系图——自绘 3D 投影，无第三方依赖。 */
+/** v0.10.0：关系图——自绘 3D 投影，无第三方依赖；节点颜色与完整记忆来源配色完全统一。 */
 function graphNodeKey(node: Pick<GraphNodeView, 'scope' | 'name'>): string {
   return `${('sourceId' in node && node.sourceId) || node.scope}:${node.name}`
 }
 
-function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['request']; onPick: (node: GraphNodeView) => void; refresh: number }): ReactNode {
+function MemoryGraphView({ request, onPick, refresh, sources }: { request: MemoryFace['request']; onPick: (node: GraphNodeView) => void; refresh: number; sources: readonly SourceSummaryView[] }): ReactNode {
   const [view, setView] = useState<GraphView | null>(null)
   const [error, setError] = useState('')
   const [hover, setHover] = useState<string | null>(null)
@@ -449,6 +466,7 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
     const reduced = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     const edgesByKey = view.edges.map(edge => ({ ...edge, fromKey: edge.from, toKey: edge.to }))
     const names = new Set(view.nodes.map(graphNodeKey))
+    const colorMap = buildProjectColorMap(sources, view.nodes)
 
     const draw = (time = performance.now()): void => {
       if (!running) return
@@ -510,7 +528,7 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
         const radius = 0.7 * Math.max(6, Math.min(12, (6.5 + Math.min(4, node.degree * 0.55)) * (0.85 + point.scale * 0.2)))
         ctx.beginPath()
         ctx.arc(point.x, point.y, radius, 0, Math.PI * 2)
-        ctx.fillStyle = typeColors[node.type] ?? '#8a8f99'
+        ctx.fillStyle = scopeNodeColor(node.scope, node.sourceId, colorMap)
         ctx.globalAlpha = 0.85 + Math.min(0.15, Math.max(0, point.scale - 0.6))
         ctx.fill()
         ctx.globalAlpha = 1
@@ -524,7 +542,7 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
     }
     draw()
     return () => { running = false; window.cancelAnimationFrame(frame) }
-  }, [view])
+  }, [view, sources])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -553,11 +571,32 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
     return best?.node ?? null
   }
   const hovered = view?.nodes.find(node => graphNodeKey(node) === hover)
+  const legendColorMap = useMemo(() => buildProjectColorMap(sources, view?.nodes ?? []), [sources, view])
+  const legendItems = useMemo(() => {
+    const items: Array<{ key: string; label: string; color: string }> = []
+    const hasUser = (view?.nodes ?? []).some(node => node.scope !== 'project') || sources.some(item => item.scope === 'user')
+    if (hasUser) items.push({ key: 'user', label: '全局记忆', color: USER_SCOPE_COLOR })
+    const labelBySourceId = new Map(sources.filter(item => item.scope === 'project').map(item => [item.sourceId, item.label]))
+    const presentProjects = new Set<string>()
+    for (const node of view?.nodes ?? []) if (node.scope === 'project' && node.sourceId) presentProjects.add(node.sourceId)
+    for (const [sourceId, colorIdx] of legendColorMap) {
+      if (presentProjects.size > 0 && !presentProjects.has(sourceId)) continue
+      const label = labelBySourceId.get(sourceId) ?? sourceId.replace(/^--|--$/g, '')
+      items.push({ key: sourceId, label: `项目 · ${label}`, color: PROJECT_ACCENT_COLORS[colorIdx] ?? PROJECT_ACCENT_COLORS[0] })
+    }
+    return items
+  }, [sources, view, legendColorMap])
 
   return <section aria-label="关系图" className="dam-wh-graph">
     <div className="dam-wh-toolbar">
       <strong>关系图</strong>
       <span className="dam-wh-note">{view ? `${view.edges.length} 条关联 · 阈值 ${view.thresholds.weak} 分` : '正在计算…'}</span>
+      {legendItems.length > 0 && <div className="dam-wh-legend" aria-label="关系图颜色图例">
+        {legendItems.map(item => <span key={item.key} className="dam-wh-legend-item">
+          <i className="dam-wh-scope-dot" style={{ background: item.color }} aria-hidden="true" />
+          {item.label}
+        </span>)}
+      </div>}
     </div>
     {error && <p role="alert">{error}</p>}
     {view && view.nodes.length === 0 && <p>记忆库里还没有可展示的记忆。</p>}
@@ -591,7 +630,7 @@ function MemoryGraphView({ request, onPick, refresh }: { request: MemoryFace['re
         onPointerCancel={() => { dragRef.current = null; pointerRef.current = null; setPointerInside(false); updateHover(null) }}
       />
       <p className="dam-wh-graph-hint" aria-live="polite" aria-atomic="true">{hovered?.title ?? hovered?.name ?? '\u00a0'}</p>
-      <p className="dam-wh-note">拖拽旋转、滚轮缩放、点击节点跳到该条记忆；颜色按类型区分。该视图只读，不会修改或合并任何记忆。</p>
+      <p className="dam-wh-note">拖拽旋转、滚轮缩放、点击节点跳到该条记忆；全局记忆为蓝色，各项目使用不同高对比度颜色区分，与完整记忆卡片一致。该视图只读，不会修改或合并任何记忆。</p>
     </>}
   </section>
 }
@@ -1345,7 +1384,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         {renderSummaryMenu()}
         {features.graph && <button className="dam-wh-btn" disabled={busy} onClick={() => { setArcReturnToGraph(true); setArcOpen(true); setGraphOpen(false); setDraft(null); setMergeRows(null); setMergePick([]) }}>人物弧光</button>}
       </div>
-      <MemoryGraphView request={request} refresh={refresh} onPick={node => { setGraphOpen(false); setData(null); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, sourceId: node.sourceId }); setMergeRows(null); setMergePick([]); setMergeNote(''); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} />
+      <MemoryGraphView request={request} refresh={refresh} sources={data.sources ?? knownSources} onPick={node => { setGraphOpen(false); setData(null); setGraphPick({ scope: node.scope === 'project' ? 'project' : 'user', name: node.name, sourceId: node.sourceId }); setMergeRows(null); setMergePick([]); setMergeNote(''); setSearchOpen(false); setStatus(''); setType(''); setQuery(node.name); setOffset(0); setError('') }} />
       </> : arcOpen ? <MemoryArcView request={request} refresh={refresh} target={target} onPick={entry => {
         setArcOpen(false)
         setData(null)

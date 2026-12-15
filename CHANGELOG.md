@@ -4,7 +4,7 @@
 
 - **Clear global vs. project memory labeling in the full memory list** (fixes #10):
   - Enrich `groups.all` records with explicit `scope`, `origin` (`全局记忆` or disambiguated project directory name), `originPath`, and a `sources` summary list with per-source counts.
-  - Render scope-colored left borders (`data-scope="user"` blue; distinct per-project accent colors across an 8-color palette for `data-scope="project"`) and matching origin badges (`全局记忆` / `项目 · <project>`) with full-path tooltips on every card.
+  - Render scope-colored left borders (`data-scope="user"` blue; high-contrast non-blue per-project accent colors across an 8-color palette for `data-scope="project"`) and matching origin badges (`全局记忆` / `项目 · <project>`) with full-path tooltips on every card, unified with the 3D relationship graph nodes and legend.
 - **Fast source & project filtering in the Filter popover**:
   - Extend `groups.all` `sourceId` filtering to support all sources (`""`), global memories (`"user"`), all projects (`"project"`), or any individual project `sourceId`.
   - Streamline the Filter popover to focus purely on source selection (All / Global / All Projects, expanding an individual project selector when All Projects is active), replacing native OS dropdown popups with a custom rounded hover-only `SoftSelect` component and crisp SVG checkmark.
