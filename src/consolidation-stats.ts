@@ -12,6 +12,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 import { assertNoLinksSync, durableWrite, errorCode, FORMAT_FILE, inside, readRegular, ROOT_LOCK, sha256 } from './storage-safety.ts'
+import type { SummarizeModelStrategySummary } from './summarize-model.ts'
 
 export const CONSOLIDATION_STATE_FILE = '.wh-consolidation-runs.json'
 export const CONSOLIDATION_RETENTION_DAYS = 30
@@ -25,6 +26,7 @@ export type ConsolidationOutcome =
   | 'truncated'
   | 'parse-error'
   | 'llm-error'
+  | 'model-unavailable'
   | 'failed'
   | 'partial-write-failed'
 
@@ -32,6 +34,7 @@ export type SessionFailureOutcome =
   | 'truncated'
   | 'parse-error'
   | 'llm-error'
+  | 'model-unavailable'
   | 'failed'
   | 'partial-write-failed'
 
@@ -107,6 +110,8 @@ export interface ConsolidationSnapshot {
   totals: { written: number; skipped: number }
   retentionDays?: number
   recentRuns?: ConsolidationRun[]
+  /** 当前生效的总结模型策略（跟随会话 / 面板设置 / 插件配置）。 */
+  modelStrategy?: SummarizeModelStrategySummary
 }
 
 interface PersistedConsolidationState {
@@ -134,6 +139,7 @@ const VALID_OUTCOMES = new Set<ConsolidationOutcome>([
   'truncated',
   'parse-error',
   'llm-error',
+  'model-unavailable',
   'failed',
   'partial-write-failed',
 ])
@@ -142,6 +148,7 @@ const VALID_FAILURE_OUTCOMES = new Set<SessionFailureOutcome>([
   'truncated',
   'parse-error',
   'llm-error',
+  'model-unavailable',
   'failed',
   'partial-write-failed',
 ])

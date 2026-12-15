@@ -20,6 +20,7 @@ import { applyChangeset, buildChangeset, verifyChangeset } from './sync.ts'
 import { qualityReport, type QualityIndexUsage } from './quality.ts'
 import type { ConsolidationSnapshot } from './consolidation-stats.ts'
 import type { ConsolidationDiagnostics, ConsolidationRunOutcome, ConsolidationSessionInfo } from './consolidate.ts'
+import type { SummarizeModelRef, SummarizeModelSelectionState } from './summarize-model.ts'
 import { listProjects } from './projects.ts'
 import { MEMORY_FEATURES } from './features.ts'
 import {
@@ -61,6 +62,8 @@ export interface ManagementConfig {
   consolidationSessions?: (limit: number) => ConsolidationSessionInfo[]
   consolidationRun?: (sessionId: string) => Promise<ConsolidationRunOutcome>
   consolidationDiagnostics?: () => ConsolidationDiagnostics
+  consolidationModelState?: () => Promise<SummarizeModelSelectionState>
+  consolidationModelSet?: (selection: SummarizeModelRef | null) => Promise<SummarizeModelSelectionState>
   arcModelRoute?: () => { provider: string; model: string; sessionId: string } | undefined
   /** v1.0.0-rc.4:主题感知的自动合并(同主题≥60 自动、提供撤销);未注入时不显示入口。 */
   autoMerge?: {
@@ -151,26 +154,72 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
     if (typeof ctx.effect === 'function') ctx.effect(function* () { yield dispose }, 'WH management ' + name)
   }
   route('sessions.active', 'GET', [], async () => ({ sessions: (config.listProjects?.() ?? []).filter(item => config.resolveProject?.(item.id) === item.cwd) }))
-  const allSources = (): Array<{ scope: MemoryScope; sourceId: string; cwd?: string }> => [
-    ...(config.enableUserScope === false ? [] : [{ scope: 'user' as const, sourceId: 'user' }]),
-    ...listProjects(root).projects.flatMap(project => project.cwd === null ? [] : [{ scope: 'project' as const, sourceId: project.directory, cwd: project.cwd }]),
-  ]
+  /** 为项目来源提取简短可读名称；不同路径若目录末段重名则补上一级父目录消歧。 */
+  const allSources = (): Array<{ scope: MemoryScope; sourceId: string; cwd?: string; label: string }> => {
+    const projectItems = listProjects(root).projects.flatMap(project => {
+      if (project.cwd === null) return []
+      const parts = project.cwd.replace(/[\\/]+$/u, '').split(/[\\/]/u).filter(Boolean)
+      const base = parts[parts.length - 1] ?? project.directory
+      const parent = parts.length >= 2 ? parts[parts.length - 2] : undefined
+      return [{ scope: 'project' as const, sourceId: project.directory, cwd: project.cwd, base, parent }]
+    })
+    const baseCounts = new Map<string, number>()
+    for (const item of projectItems) {
+      const key = item.base.toLowerCase()
+      baseCounts.set(key, (baseCounts.get(key) ?? 0) + 1)
+    }
+    return [
+      ...(config.enableUserScope === false ? [] : [{ scope: 'user' as const, sourceId: 'user', label: '全局记忆' }]),
+      ...projectItems.map(item => ({
+        scope: item.scope,
+        sourceId: item.sourceId,
+        cwd: item.cwd,
+        label: (baseCounts.get(item.base.toLowerCase()) ?? 0) > 1 && item.parent ? `${item.parent}/${item.base}` : item.base,
+      })),
+    ]
+  }
   route('groups.all', 'GET', ['offset', 'limit', 'status', 'type', 'query', 'sourceId'], async data => {
     const offset = Number(data.offset ?? 0), limit = Number(data.limit ?? 25)
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new ApiError('INVALID_INPUT', '分页参数无效。')
     const query = String(data.query ?? '').slice(0, 256).toLowerCase()
+    const sourceFilter = typeof data.sourceId === 'string' ? data.sourceId : ''
     const sources = allSources()
     const lists = await Promise.all(sources.map(async source => ({ source, records: await store.list(source.scope, source.cwd) })))
-    const all = lists.flatMap(({ source, records }) => records.map(record => ({ record, sourceId: source.sourceId })))
-      .filter(({ record, sourceId }) => (!data.sourceId || data.sourceId === sourceId)
-        && (data.status ? data.status === (record.status ?? 'legacy') : (record.status ?? 'legacy') !== 'superseded')
-        && (!data.type || data.type === record.type)
-        && (!query || `${record.name} ${record.title ?? ''} ${record.description}`.toLowerCase().includes(query)))
+    const matchesBase = (record: MemoryRecord): boolean =>
+      (data.status ? data.status === (record.status ?? 'legacy') : (record.status ?? 'legacy') !== 'superseded')
+      && (!data.type || data.type === record.type)
+      && (!query || `${record.name} ${record.title ?? ''} ${record.description}`.toLowerCase().includes(query))
+    const matchesSource = (source: { scope: MemoryScope; sourceId: string }): boolean => {
+      if (!sourceFilter) return true
+      if (sourceFilter === 'user') return source.scope === 'user'
+      if (sourceFilter === 'project') return source.scope === 'project'
+      return source.sourceId === sourceFilter
+    }
+    const sourceSummaries = lists.map(({ source, records }) => ({
+      sourceId: source.sourceId,
+      scope: source.scope,
+      label: source.label,
+      ...(source.cwd ? { path: source.cwd } : {}),
+      count: records.filter(matchesBase).length,
+    }))
+    const all = lists.flatMap(({ source, records }) => records.map(record => ({ record, source })))
+      .filter(({ record, source }) => matchesSource(source) && matchesBase(record))
       .sort((a, b) => (b.record.updatedMs ?? b.record.createdMs ?? 0) - (a.record.updatedMs ?? a.record.createdMs ?? 0)
-        || a.sourceId.localeCompare(b.sourceId) || a.record.name.localeCompare(b.record.name))
+        || a.source.sourceId.localeCompare(b.source.sourceId) || a.record.name.localeCompare(b.record.name))
     return {
-      records: all.slice(offset, offset + limit).map(({ record, sourceId }) => { const { body: _body, metadata: _meta, origin: _origin, ...view } = record; return { ...view, sourceId, status: record.status ?? 'legacy' } }),
+      records: all.slice(offset, offset + limit).map(({ record, source }) => {
+        const { body: _body, metadata: _meta, origin: _origin, ...view } = record
+        return {
+          ...view,
+          scope: source.scope,
+          sourceId: source.sourceId,
+          origin: source.label,
+          ...(source.cwd ? { originPath: source.cwd } : {}),
+          status: record.status ?? 'legacy',
+        }
+      }),
       total: all.length, offset, limit,
+      sources: sourceSummaries,
       issues: lists.flatMap(({ source }) => store.scanSync(source.scope, source.cwd).issues.map(issue => `${source.sourceId}:${issue}`)),
       storage: await storage('user'), audit: { ...getAuditStatus(root), maxBytes: config.auditMaxBytes ?? 1048576, retentionDays: config.auditRetentionDays ?? 7 }, maxBytes: config.maxBytes,
       schedule: config.scheduleStatus?.() ?? { available: false, mapped: 0 },
@@ -190,11 +239,38 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
       features: MEMORY_FEATURES }
   })
   route('schedule.status', 'GET', [], async () => ({ ...(config.scheduleStatus?.() ?? { available: false, mapped: 0 }) }))
-  // 面板“总结”浮层:最近有未固化内容的会话(最多 3 个,服务端排序)
+  // 面板“总结”浮层:最近有未固化内容的会话(最多 3 个,服务端排序)以及总结模型状态
   route('consolidation.sessions', 'GET', ['limit'], async data => {
     const raw = Number(data.limit ?? 3)
     const limit = Number.isSafeInteger(raw) && raw > 0 && raw <= 10 ? raw : 3
-    return { sessions: config.consolidationSessions?.(limit) ?? [], diagnostics: config.consolidationDiagnostics?.() }
+    const modelState = config.consolidationModelState ? await config.consolidationModelState() : undefined
+    return {
+      sessions: config.consolidationSessions?.(limit) ?? [],
+      diagnostics: config.consolidationDiagnostics?.(),
+      ...(modelState !== undefined ? { modelState } : {}),
+    }
+  })
+  route('consolidation.model', 'GET', [], async () => {
+    if (!config.consolidationModelState) throw new ApiError('FEATURE_UNAVAILABLE', '当前宿主没有提供总结模型配置。', 400)
+    return await config.consolidationModelState()
+  })
+  route('consolidation.modelSet', 'POST', ['provider', 'model'], async data => {
+    if (!config.consolidationModelSet) throw new ApiError('FEATURE_UNAVAILABLE', '当前宿主没有提供总结模型配置。', 400)
+    const rawProvider = data.provider === null || data.provider === undefined ? '' : String(data.provider).trim()
+    const rawModel = data.model === null || data.model === undefined ? '' : String(data.model).trim()
+    if ((rawProvider.length === 0) !== (rawModel.length === 0)) {
+      throw new ApiError('INVALID_INPUT', '请同时指定模型提供方与模型名称，或同时清空以恢复默认。')
+    }
+    try {
+      const next = rawProvider.length === 0 ? null : { provider: rawProvider, model: rawModel }
+      return await config.consolidationModelSet(next)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      if (msg.startsWith('INVALID_MODEL:')) throw new ApiError('INVALID_INPUT', msg.slice('INVALID_MODEL:'.length).trim(), 400)
+      if (msg.startsWith('MODEL_UNAVAILABLE:')) throw new ApiError('INVALID_INPUT', msg.slice('MODEL_UNAVAILABLE:'.length).trim(), 400)
+      if (msg.startsWith('READ_ONLY:')) throw new ApiError('READ_ONLY', msg.slice('READ_ONLY:'.length).trim(), 503)
+      throw error
+    }
   })
   route('consolidation.run', 'POST', ['sessionId'], async data => {
     const sessionId = String(data.sessionId ?? '')
@@ -213,6 +289,7 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
           ok: false,
           reason: outcome.reason,
           ...(outcome.written !== undefined ? { written: outcome.written } : {}),
+          ...(outcome.model !== undefined ? { model: outcome.model } : {}),
         }
   })
   route('memory.read', 'GET', [...common, 'name'], async data => {

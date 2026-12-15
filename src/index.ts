@@ -32,6 +32,7 @@ import { decideReminderRoute } from './reminder-routing.ts'
 import { listProjects } from './projects.ts'
 import { readTopicRegistry } from './topics.ts'
 import { MEMORY_FEATURES } from './features.ts'
+import { sanitizeModelIdentifier } from './summarize-model.ts'
 
 export const name = PACKAGE_NAME
 export const inject = ['tools', 'systemPrompt']
@@ -62,6 +63,10 @@ export interface Config {
   autoSummarizeDedupe: boolean
   /** v0.12.3:会话闲置多少分钟后触发一次固化;0 表示只在会话结束时触发。 */
   autoSummarizeIdleMinutes: number
+  /** 可选:显式锁定总结使用的模型 provider（与 autoSummarizeModel 成对配置，空则跟随当前会话）。 */
+  autoSummarizeProvider?: string
+  /** 可选:显式锁定总结使用的模型 ID（与 autoSummarizeProvider 成对配置，空则跟随当前会话）。 */
+  autoSummarizeModel?: string
   /** v1.0.0-rc.2:主题感知的自动合并(同主题≥80 直接合并,可撤销)。 */
   autoMerge: boolean
   /** v0.2.0 自动备份:定期把记忆树复制到 <memoryDir>/.backups/auto(尽力而为,非离线快照)。 */
@@ -99,6 +104,8 @@ export const Config = z.object({
   autoSummarizeMinChars: z.number().default(600),
   autoSummarizeDedupe: z.boolean().default(true),
   autoSummarizeIdleMinutes: z.number().default(60),
+  autoSummarizeProvider: z.string(),
+  autoSummarizeModel: z.string(),
   autoMerge: z.boolean().default(true),
   autoBackup: z.boolean().default(false),
   autoBackupIntervalHours: z.number().default(24),
@@ -144,9 +151,31 @@ export function normalizeConfig(input: ConfigInput): Config {
   if (!Number.isSafeInteger(notifyDoneMinSeconds) || notifyDoneMinSeconds < 10 || notifyDoneMinSeconds > 3600) {
     throw new Error('notifyDoneMinSeconds must be an integer between 10 and 3600')
   }
+  // 总结用模型（可选）：两项要么同时省略/为空，要么同时为合法非空标识符。
+  const rawProvider = typeof input.autoSummarizeProvider === 'string' ? input.autoSummarizeProvider.trim() : undefined
+  const rawModel = typeof input.autoSummarizeModel === 'string' ? input.autoSummarizeModel.trim() : undefined
+  const hasProvider = rawProvider !== undefined && rawProvider.length > 0
+  const hasModel = rawModel !== undefined && rawModel.length > 0
+  if (hasProvider !== hasModel) {
+    throw new Error('autoSummarizeProvider and autoSummarizeModel must both be set or both be omitted')
+  }
+  let autoSummarizeProvider: string | undefined
+  let autoSummarizeModel: string | undefined
+  if (hasProvider && hasModel) {
+    const cleanProvider = sanitizeModelIdentifier(rawProvider)
+    const cleanModel = sanitizeModelIdentifier(rawModel)
+    if (cleanProvider === null) throw new Error('Invalid autoSummarizeProvider')
+    if (cleanModel === null) throw new Error('Invalid autoSummarizeModel')
+    autoSummarizeProvider = cleanProvider
+    autoSummarizeModel = cleanModel
+  }
   // Strip a persisted legacy edition field even if the host schema forwards unknown keys.
   const clean = { ...input } as ConfigInput & { edition?: unknown }
   delete clean.edition
+  if (autoSummarizeProvider === undefined) delete clean.autoSummarizeProvider
+  else clean.autoSummarizeProvider = autoSummarizeProvider
+  if (autoSummarizeModel === undefined) delete clean.autoSummarizeModel
+  else clean.autoSummarizeModel = autoSummarizeModel
   return { ...clean, maxBytes, notifyDoneMinSeconds }
 }
 
@@ -296,6 +325,8 @@ export function apply(ctx: Context, input: ConfigInput): void {
         consolidation: () => consolidation.stats(),
         consolidationSessions: limit => consolidation.recent(limit),
         consolidationRun: sessionId => consolidation.summarize(sessionId as Parameters<typeof consolidation.summarize>[0]),
+        consolidationModelState: () => consolidation.summarizeModelState(),
+        consolidationModelSet: selection => consolidation.setSummarizeModel(selection),
         arcModelRoute: () => consolidation.arcModelRoute(),
         consolidationDiagnostics: () => consolidation.diagnostics(),
         autoMerge: {
@@ -350,7 +381,10 @@ export function apply(ctx: Context, input: ConfigInput): void {
     autoSummarizeMinTurns: config.autoSummarizeMinTurns,
     autoSummarizeMinChars: config.autoSummarizeMinChars,
     autoSummarizeDedupe: config.autoSummarizeDedupe,
-  autoSummarizeIdleMinutes: config.autoSummarizeIdleMinutes,
+    autoSummarizeIdleMinutes: config.autoSummarizeIdleMinutes,
+    ...(config.autoSummarizeProvider !== undefined && config.autoSummarizeModel !== undefined
+      ? { autoSummarizeProvider: config.autoSummarizeProvider, autoSummarizeModel: config.autoSummarizeModel }
+      : {}),
     enableUserScope: config.enableUserScope,
     minImportance: config.minImportance,
     persistenceRoot: rootDir,

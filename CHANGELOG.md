@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.3.0] — 2026-12-15
+
+- **Clear global vs. project memory labeling in the full memory list** (fixes #10):
+  - Enrich `groups.all` records with explicit `scope`, `origin` (`全局记忆` or disambiguated project directory name), `originPath`, and a `sources` summary list with per-source counts.
+  - Render scope-colored left borders (`data-scope="user"` blue / `data-scope="project"` purple) and prominent origin badges (`全局记忆` / `项目 · <project>`) with full-path tooltips on every card.
+- **Fast source & project filtering in the Filter popover**:
+  - Extend `groups.all` `sourceId` filtering to support all sources (`""`), global memories (`"user"`), all projects (`"project"`), or any individual project `sourceId`.
+  - Streamline the Filter popover to focus purely on source selection (All / Global / All Projects, expanding an individual project selector when All Projects is active), replacing native OS dropdown popups with a custom rounded hover-only `SoftSelect` component and crisp SVG checkmark.
+- **Dedicated summarize model selection with strict no-fallback safety**:
+  - Add `src/summarize-model.ts`, `GET consolidation.model`, `POST consolidation.modelSet`, and `modelState` on `GET consolidation.sessions` to enumerate live host `ctx.llm` models (`listProviders()` / `listModels()`) and persist explicit overrides atomically in `<memoryDir>/settings.json` (`summarizeModel`) while preserving unrelated keys.
+  - Add optional paired plugin `Config` fields `autoSummarizeProvider` and `autoSummarizeModel` with precedence **UI `settings.json` override > plugin Config > active session route** across idle, dispose, and manual consolidation.
+  - Refuse silent fallback to the active session model whenever an explicitly selected summarize model or provider is unavailable (`configured-model-unavailable` / `model-unavailable`), retaining pending sessions and warning clearly in the Summarize popover and Storage drawer.
+
 ## [1.2.1] — 2026-12-14
 
 - Support DSH `0.3.x` host request authentication (`ctx.connection.admit(request)` with Cordis `connection.authentication` service injection) alongside legacy `ctx.connection.requestRejection(request)` in both startup capability self-check and management API routes, preserving strict fail-closed behavior.
