@@ -224,6 +224,25 @@ function consolidationOutcomeLabel(outcome: string | undefined, reason: string |
   return '结果未记录'
 }
 
+const PROJECT_COLOR_SLOTS = 8
+/** 为不同项目分配稳定且不碰撞的颜色槽位（8 个以内按排序唯一分配，超出循环复用）。 */
+function buildProjectColorMap(sources: readonly SourceSummaryView[], rows: readonly Row[]): Map<string, number> {
+  const ids = new Set<string>()
+  for (const item of sources) if (item.scope === 'project' && item.sourceId) ids.add(item.sourceId)
+  for (const row of rows) if (row.scope === 'project' && row.sourceId) ids.add(row.sourceId)
+  const ordered = Array.from(ids).sort((a, b) => a.localeCompare(b))
+  const map = new Map<string, number>()
+  ordered.forEach((id, index) => { map.set(id, index % PROJECT_COLOR_SLOTS) })
+  return map
+}
+function projectColorIndex(sourceId: string | undefined, colorMap: Map<string, number>): number {
+  if (!sourceId) return 0
+  const assigned = colorMap.get(sourceId)
+  if (assigned !== undefined) return assigned
+  let hash = 0
+  for (let i = 0; i < sourceId.length; i += 1) hash = ((hash * 31) + sourceId.charCodeAt(i)) >>> 0
+  return hash % PROJECT_COLOR_SLOTS
+}
 const MODEL_VALUE_SEP = '\u001f'
 function encodeModelOption(provider: string, model: string): string {
   return `${provider}${MODEL_VALUE_SEP}${model}`
@@ -1501,7 +1520,9 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
       </section>}
       {editor && draft && draft.expectedRevision === null && editor}
       {!visibleRecords.length && <p role="status">{graphPick ? '此记忆当前未出现在记忆库中。' : '记忆库或当前筛选条件下没有记忆。'}</p>}
-      <div className="dam-wh-groups">{visibleRecords.map((row, index) => <article className={`dam-wh-group${!graphPick && index >= pageSize ? ' dam-wh-group--leaving' : ''}`} data-scope={row.scope ?? 'user'} key={rowKey(row)}>
+      {(() => {
+        const projectColors = buildProjectColorMap(data.sources ?? knownSources, visibleRecords)
+        return <div className="dam-wh-groups">{visibleRecords.map((row, index) => <article className={`dam-wh-group${!graphPick && index >= pageSize ? ' dam-wh-group--leaving' : ''}`} data-scope={row.scope ?? 'user'} data-project-color={row.scope === 'project' ? String(projectColorIndex(row.sourceId, projectColors)) : undefined} key={rowKey(row)}>
         <div style={{ padding: 14 }}>
           <h2 style={{ margin: '0 0 6px', fontSize: 15 }}>{row.title || row.name}</h2><p className="dam-wh-desc">{row.description}</p>
           <p className="dam-wh-card-meta">
@@ -1526,6 +1547,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
           </div>
           {editor && draft && draft.expectedRevision !== null && rowKey(draft.row) === rowKey(row) && editor}
         </div></article>)}</div>
+      })()}
       {editor && draft && draft.expectedRevision !== null && !data.records.some(record => rowKey(record) === rowKey(draft!.row)) && <>{editor}</>}
       {!graphPick && <div className="dam-wh-toolbar"><button disabled={busy || loading || offset === 0} onClick={() => setOffset(n => Math.max(0, n - pageSize))}>上一页</button><span>第 {Math.floor(offset / pageSize) + 1} 页 / 共 {Math.max(1, Math.ceil(data.total / pageSize))} 页</span><button disabled={busy || loading || offset + pageSize >= data.total} onClick={() => setOffset(n => n + pageSize)}>下一页</button>{loading && <span className="dam-wh-note" role="status">正在载入下一组…</span>}</div>}
     </>}

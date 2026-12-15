@@ -1331,10 +1331,12 @@ describe('scope badges, quick source filtering, and summarize model selector (is
     const allRows = [
       { ...record, name: 'global-one', title: '全局偏好', scope: 'user' as const, sourceId: 'user', origin: '全局记忆' },
       { ...record, name: 'proj-one', title: '项目构建说明', scope: 'project' as const, sourceId: 'proj-demo', origin: 'demo-app', originPath: 'C:\\work\\demo-app' },
+      { ...record, name: 'proj-two', title: '第二项目部署', scope: 'project' as const, sourceId: 'proj-web', origin: 'web-app', originPath: 'C:\\work\\web-app' },
     ]
     const sources = [
       { sourceId: 'user', scope: 'user' as const, label: '全局记忆', count: 1 },
       { sourceId: 'proj-demo', scope: 'project' as const, label: 'demo-app', path: 'C:\\work\\demo-app', count: 1 },
+      { sourceId: 'proj-web', scope: 'project' as const, label: 'web-app', path: 'C:\\work\\web-app', count: 1 },
     ]
     request.mockImplementation(async (name, payload, method) => {
       if (name === 'groups.all') {
@@ -1352,12 +1354,19 @@ describe('scope badges, quick source filtering, and summarize model selector (is
 
     await click('刷新')
     const cards = Array.from(container.querySelectorAll<HTMLElement>('.dam-wh-groups .dam-wh-group'))
-    expect(cards).toHaveLength(2)
+    expect(cards).toHaveLength(3)
     expect(cards[0]?.dataset.scope).toBe('user')
+    expect(cards[0]?.dataset.projectColor).toBeUndefined()
     expect(cards[0]?.textContent).toContain('全局记忆')
     expect(cards[1]?.dataset.scope).toBe('project')
     expect(cards[1]?.textContent).toContain('项目 · demo-app')
     expect(cards[1]?.querySelector('.dam-wh-badge--scope-project')?.getAttribute('title')).toBe('C:\\work\\demo-app')
+    expect(cards[2]?.dataset.scope).toBe('project')
+    expect(cards[2]?.textContent).toContain('项目 · web-app')
+    // 不同项目分配不同的颜色槽位
+    expect(cards[1]?.dataset.projectColor).toBeTruthy()
+    expect(cards[2]?.dataset.projectColor).toBeTruthy()
+    expect(cards[1]?.dataset.projectColor).not.toBe(cards[2]?.dataset.projectColor)
 
     const getSourceSelect = () => container.querySelector<HTMLButtonElement>('details.dam-wh-filter [aria-label="筛选来源"]')!
     const getProjectSelect = () => container.querySelector<HTMLButtonElement>('details.dam-wh-filter [aria-label="筛选项目"]')
@@ -1371,7 +1380,7 @@ describe('scope badges, quick source filtering, and summarize model selector (is
     expect(getProjectSelect()).not.toBeNull()
     await act(async () => { getProjectSelect()!.click() })
     const projectList = container.querySelector('[role="listbox"][aria-label="筛选项目"]')!
-    expect(Array.from(projectList.querySelectorAll<HTMLElement>('[role="option"]')).map(o => o.dataset.value)).toEqual(['project', 'proj-demo'])
+    expect(Array.from(projectList.querySelectorAll<HTMLElement>('[role="option"]')).map(o => o.dataset.value)).toEqual(['project', 'proj-demo', 'proj-web'])
     await act(async () => { getProjectSelect()!.click() })
 
     await field('筛选项目', 'proj-demo')
