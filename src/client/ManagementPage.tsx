@@ -403,6 +403,10 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
   const [view, setView] = useState<GraphView | null>(null)
   const [error, setError] = useState('')
   const [hover, setHover] = useState<string | null>(null)
+  const [focusSource, setFocusSource] = useState<string | null>(null)
+  const [legendMoreOpen, setLegendMoreOpen] = useState(false)
+  const focusSourceRef = useRef<string | null>(null)
+  const legendMoreRef = useRef<HTMLDivElement>(null)
   const hoverRef = useRef<string | null>(null)
   const pointerRef = useRef<{ x: number; y: number } | null>(null)
   const projectedRef = useRef<ReadonlyMap<string, { x: number; y: number; depth: number; scale: number }> | null>(null)
@@ -457,6 +461,29 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
   }, [request, refresh])
 
   useEffect(() => {
+    focusSourceRef.current = focusSource
+  }, [focusSource])
+
+  useEffect(() => {
+    if (!legendMoreOpen) return
+    const onPointerDown = (event: MouseEvent): void => {
+      if (!legendMoreRef.current?.contains(event.target as Node)) setLegendMoreOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setLegendMoreOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [legendMoreOpen])
+
+  useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas || !view) return
     const ctx = canvas.getContext('2d')
@@ -505,6 +532,9 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
           updateHover(currentDistance <= 24 ? hoverRef.current : nearest?.key ?? null)
         }
       }
+      const nodeSourceKey = (node: Pick<GraphNodeView, 'scope' | 'sourceId'>): string =>
+        node.scope === 'project' ? (node.sourceId ?? 'project') : 'user'
+      const focused = focusSourceRef.current
       for (const edge of edgesByKey) {
         if (!names.has(edge.from) || !names.has(edge.to)) continue
         const fromNode = view.nodes.find(node => graphNodeKey(node) === edge.from)
@@ -513,8 +543,17 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
         const b = toNode && projected.get(graphNodeKey(toNode))
         if (!a || !b || !a.scale || !b.scale) continue
         const strength = Math.min(1, edge.score / 100)
-        ctx.strokeStyle = `rgba(120,140,200,${0.06 + strength * 0.22})`
-        ctx.lineWidth = 0.6 + strength * 1.6
+        const fromHit = !focused || nodeSourceKey(fromNode) === focused
+        const toHit = !focused || nodeSourceKey(toNode) === focused
+        const edgeAlpha = !focused
+          ? (0.06 + strength * 0.22)
+          : fromHit && toHit
+            ? (0.14 + strength * 0.34)
+            : (fromHit || toHit)
+              ? (0.08 + strength * 0.14)
+              : 0.03
+        ctx.strokeStyle = `rgba(120,140,200,${edgeAlpha})`
+        ctx.lineWidth = (fromHit && toHit ? 0.8 : 0.6) + strength * 1.6
         ctx.beginPath()
         ctx.moveTo(a.x, a.y)
         ctx.lineTo(b.x, b.y)
@@ -525,11 +564,12 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
         const point = projected.get(graphNodeKey(node))
         if (!point) continue
         const active = hoverRef.current === graphNodeKey(node)
-        const radius = 0.7 * Math.max(6, Math.min(12, (6.5 + Math.min(4, node.degree * 0.55)) * (0.85 + point.scale * 0.2)))
+        const hit = !focused || nodeSourceKey(node) === focused
+        const radius = 0.7 * Math.max(6, Math.min(12, (6.5 + Math.min(4, node.degree * 0.55)) * (0.85 + point.scale * 0.2))) * (focused && hit ? 1.12 : 1)
         ctx.beginPath()
         ctx.arc(point.x, point.y, radius, 0, Math.PI * 2)
         ctx.fillStyle = scopeNodeColor(node.scope, node.sourceId, colorMap)
-        ctx.globalAlpha = 0.85 + Math.min(0.15, Math.max(0, point.scale - 0.6))
+        ctx.globalAlpha = hit ? (0.85 + Math.min(0.15, Math.max(0, point.scale - 0.6))) : 0.16
         ctx.fill()
         ctx.globalAlpha = 1
         if (active) {
@@ -543,6 +583,29 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
     draw()
     return () => { running = false; window.cancelAnimationFrame(frame) }
   }, [view, sources])
+
+  useEffect(() => {
+    focusSourceRef.current = focusSource
+  }, [focusSource])
+
+  useEffect(() => {
+    if (!legendMoreOpen) return
+    const onPointerDown = (event: MouseEvent): void => {
+      if (!legendMoreRef.current?.contains(event.target as Node)) setLegendMoreOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setLegendMoreOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [legendMoreOpen])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -572,30 +635,115 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
   }
   const hovered = view?.nodes.find(node => graphNodeKey(node) === hover)
   const legendColorMap = useMemo(() => buildProjectColorMap(sources, view?.nodes ?? []), [sources, view])
-  const legendItems = useMemo(() => {
-    const items: Array<{ key: string; label: string; color: string }> = []
-    const hasUser = (view?.nodes ?? []).some(node => node.scope !== 'project') || sources.some(item => item.scope === 'user')
-    if (hasUser) items.push({ key: 'user', label: '全局记忆', color: USER_SCOPE_COLOR })
-    const labelBySourceId = new Map(sources.filter(item => item.scope === 'project').map(item => [item.sourceId, item.label]))
-    const presentProjects = new Set<string>()
-    for (const node of view?.nodes ?? []) if (node.scope === 'project' && node.sourceId) presentProjects.add(node.sourceId)
-    for (const [sourceId, colorIdx] of legendColorMap) {
-      if (presentProjects.size > 0 && !presentProjects.has(sourceId)) continue
-      const label = labelBySourceId.get(sourceId) ?? sourceId.replace(/^--|--$/g, '')
-      items.push({ key: sourceId, label: `项目 · ${label}`, color: PROJECT_ACCENT_COLORS[colorIdx] ?? PROJECT_ACCENT_COLORS[0] })
+  const labelBySourceId = useMemo(
+    () => new Map(sources.filter(item => item.scope === 'project').map(item => [item.sourceId, item.label])),
+    [sources],
+  )
+  const { userLegend, inlineProjects, overflowProjects, allLegendItems } = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const node of view?.nodes ?? []) {
+      const key = node.scope === 'project' ? (node.sourceId ?? 'project') : 'user'
+      counts.set(key, (counts.get(key) ?? 0) + 1)
     }
-    return items
-  }, [sources, view, legendColorMap])
+    const userCount = counts.get('user') ?? 0
+    const userItem = (userCount > 0 || sources.some(item => item.scope === 'user'))
+      ? { key: 'user', label: '全局记忆', color: USER_SCOPE_COLOR, count: userCount }
+      : null
+    const projectItems: Array<{ key: string; label: string; color: string; count: number }> = []
+    for (const [sourceId, colorIdx] of legendColorMap) {
+      const count = counts.get(sourceId) ?? 0
+      if ((view?.nodes.length ?? 0) > 0 && count === 0) continue
+      const label = labelBySourceId.get(sourceId) ?? sourceId.replace(/^--|--$/g, '')
+      projectItems.push({
+        key: sourceId,
+        label: `项目 · ${label}`,
+        color: PROJECT_ACCENT_COLORS[colorIdx] ?? PROJECT_ACCENT_COLORS[0],
+        count,
+      })
+    }
+    projectItems.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    // 项目 ≤ 3 个直接单行平铺；超过 3 个时仅铺节点最多的前 2 个 + 溢出浮层，避免挤压画布。
+    const inline = projectItems.length <= 3 ? projectItems : projectItems.slice(0, 2)
+    const overflow = projectItems.length <= 3 ? [] : projectItems.slice(2)
+    return {
+      userLegend: userItem,
+      inlineProjects: inline,
+      overflowProjects: overflow,
+      allLegendItems: [...(userItem ? [userItem] : []), ...projectItems],
+    }
+  }, [sources, view, legendColorMap, labelBySourceId])
+
+  const toggleFocusSource = (key: string): void => {
+    setFocusSource(previous => previous === key ? null : key)
+  }
+  const focusedInOverflow = focusSource !== null && overflowProjects.some(item => item.key === focusSource)
+  const hoveredColor = hovered ? scopeNodeColor(hovered.scope, hovered.sourceId, legendColorMap) : undefined
+  const hoveredOrigin = hovered
+    ? (hovered.scope === 'project'
+      ? `项目 · ${labelBySourceId.get(hovered.sourceId ?? '') ?? (hovered.sourceId ?? '项目').replace(/^--|--$/g, '')}`
+      : '全局记忆')
+    : ''
 
   return <section aria-label="关系图" className="dam-wh-graph">
     <div className="dam-wh-toolbar">
       <strong>关系图</strong>
       <span className="dam-wh-note">{view ? `${view.edges.length} 条关联 · 阈值 ${view.thresholds.weak} 分` : '正在计算…'}</span>
-      {legendItems.length > 0 && <div className="dam-wh-legend" aria-label="关系图颜色图例">
-        {legendItems.map(item => <span key={item.key} className="dam-wh-legend-item">
+      {allLegendItems.length > 0 && <div className="dam-wh-graph-legend" aria-label="关系图颜色图例">
+        {userLegend && <button
+          type="button"
+          className="dam-wh-legend-btn"
+          aria-pressed={focusSource === 'user'}
+          data-dim={focusSource && focusSource !== 'user' ? '1' : undefined}
+          title="点击高亮全局记忆节点，再次点击取消"
+          onClick={() => toggleFocusSource('user')}
+        >
+          <i className="dam-wh-scope-dot" style={{ background: userLegend.color }} aria-hidden="true" />
+          <span className="dam-wh-legend-label">{userLegend.label}</span>
+        </button>}
+        {inlineProjects.map(item => <button
+          key={item.key}
+          type="button"
+          className="dam-wh-legend-btn"
+          aria-pressed={focusSource === item.key}
+          data-dim={focusSource && focusSource !== item.key ? '1' : undefined}
+          title={`点击高亮 ${item.label}（${item.count} 条），再次点击取消`}
+          onClick={() => toggleFocusSource(item.key)}
+        >
           <i className="dam-wh-scope-dot" style={{ background: item.color }} aria-hidden="true" />
-          {item.label}
-        </span>)}
+          <span className="dam-wh-legend-label">{item.label}</span>
+        </button>)}
+        {overflowProjects.length > 0 && <div ref={legendMoreRef} className="dam-wh-legend-more-wrap">
+          <button
+            type="button"
+            className="dam-wh-legend-btn"
+            aria-label="展开更多项目图例"
+            aria-expanded={legendMoreOpen}
+            aria-pressed={focusedInOverflow}
+            onClick={() => setLegendMoreOpen(open => !open)}
+          >
+            {focusedInOverflow && <i className="dam-wh-scope-dot" style={{ background: overflowProjects.find(item => item.key === focusSource)?.color }} aria-hidden="true" />}
+            <span>+{overflowProjects.length} 个项目</span>
+          </button>
+          {legendMoreOpen && <div role="menu" aria-label="全部项目图例" className="dam-wh-legend-popover">
+            {allLegendItems.map(item => <button
+              key={item.key}
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={focusSource === item.key}
+              className="dam-wh-soft-select-option"
+              onClick={() => { toggleFocusSource(item.key); setLegendMoreOpen(false) }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+                <i className="dam-wh-scope-dot" style={{ background: item.color }} aria-hidden="true" />
+                <span className="dam-wh-soft-select-text">{item.label}</span>
+              </span>
+              <span className="dam-wh-legend-count">{item.count}</span>
+              {focusSource === item.key && <span className="dam-wh-soft-select-check" aria-hidden="true">
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3.2 8.4 6.5 11.6 12.8 4.8" /></svg>
+              </span>}
+            </button>)}
+          </div>}
+        </div>}
       </div>}
     </div>
     {error && <p role="alert">{error}</p>}
@@ -629,8 +777,15 @@ function MemoryGraphView({ request, onPick, refresh, sources }: { request: Memor
         onLostPointerCapture={() => { dragRef.current = null }}
         onPointerCancel={() => { dragRef.current = null; pointerRef.current = null; setPointerInside(false); updateHover(null) }}
       />
-      <p className="dam-wh-graph-hint" aria-live="polite" aria-atomic="true">{hovered?.title ?? hovered?.name ?? '\u00a0'}</p>
-      <p className="dam-wh-note">拖拽旋转、滚轮缩放、点击节点跳到该条记忆；全局记忆为蓝色，各项目使用不同高对比度颜色区分，与完整记忆卡片一致。该视图只读，不会修改或合并任何记忆。</p>
+      <p className="dam-wh-graph-hint" aria-live="polite" aria-atomic="true">
+        {hovered ? <>
+          <i className="dam-wh-scope-dot" style={{ background: hoveredColor }} aria-hidden="true" />
+          <span className="dam-wh-graph-hint-origin">{hoveredOrigin}</span>
+          <span aria-hidden="true">·</span>
+          <span className="dam-wh-graph-hint-title">{hovered.title ?? hovered.name}</span>
+        </> : '\u00a0'}
+      </p>
+      <p className="dam-wh-note">拖拽旋转、滚轮缩放、点击节点跳到该条记忆；全局记忆为蓝色，各项目使用不同高对比度颜色区分，点击图例可高亮聚焦单个来源。该视图只读，不会修改或合并任何记忆。</p>
     </>}
   </section>
 }

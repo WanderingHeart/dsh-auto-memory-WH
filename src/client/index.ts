@@ -177,7 +177,19 @@ export const PANEL_CSS = `
 .dam-wh-root--graph .dam-wh-graph{flex:1;min-height:0;}
 .dam-wh-root--graph .dam-wh-graph-canvas{flex:1 1 0;height:auto;min-height:280px;box-sizing:border-box;}
 .dam-wh-root--graph .dam-wh-graph>.dam-wh-note{margin:0;}
-.dam-wh-graph-hint{min-height:18px;margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);}
+.dam-wh-graph-hint{display:flex;align-items:center;gap:6px;min-height:18px;margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);min-width:0;}
+.dam-wh-graph-hint-origin{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary);}
+.dam-wh-graph-hint-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary);font-weight:500;}
+.dam-wh-graph-legend{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;min-width:0;position:relative;}
+.dam-wh-legend-btn{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border:1px solid transparent;border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px;font-family:inherit;white-space:nowrap;cursor:pointer;max-width:170px;transition:background-color .04s ease-out,border-color .06s ease-out,color .04s ease-out,opacity .12s ease;}
+.dam-wh-legend-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent));border-color:transparent;color:var(--dsw-alias-label-primary);transform:none;box-shadow:none;}
+.dam-wh-legend-btn[aria-pressed="true"]{border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 22%,transparent);color:var(--dsw-alias-label-primary);font-weight:500;}
+.dam-wh-legend-btn[data-dim="1"]{opacity:.45;}
+.dam-wh-legend-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.dam-wh-legend-count{font-size:10px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;flex:none;}
+.dam-wh-legend-more-wrap{position:relative;flex:none;}
+.dam-wh-legend-popover{position:absolute;right:0;top:calc(100% + 6px);z-index:45;display:flex;flex-direction:column;gap:2px;min-width:210px;max-width:280px;max-height:260px;overflow-y:auto;padding:5px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 10px 28px rgba(0,0,0,.14);transform-origin:top right;animation:dam-wh-pop-in .15s cubic-bezier(.22,1,.36,1) both;}
+.dam-wh-legend-popover .dam-wh-soft-select-option{font-size:12px;padding:6px 9px;}
 .dam-wh-arc{display:flex;flex-direction:column;gap:12px;}
 .dam-wh-arc-overview,.dam-wh-arc-timeline{display:flex;flex-direction:column;gap:10px;}
 .dam-wh-arc-overview h3,.dam-wh-arc-overview h4{margin:4px 0 0;}
@@ -481,7 +493,8 @@ export const PANEL_CSS = `
 .dam-wh-btn:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-bg-layer-2) 82%,#fff 6%);border-color:color-mix(in srgb,#fff 22%,transparent);}
 .dam-wh-settings-menu .dam-wh-btn,.dam-wh-btn.dam-wh-summary-row,.dam-wh-filter-menu--combined .dam-wh-btn,.dam-wh-soft-select-trigger,.dam-wh-soft-select-option{background:transparent;border-color:transparent;}
 .dam-wh-settings-menu .dam-wh-btn:hover:not(:disabled),.dam-wh-summary-row:hover:not(:disabled),.dam-wh-filter-menu--combined .dam-wh-btn:hover:not(:disabled),.dam-wh-soft-select-trigger:hover:not(:disabled),.dam-wh-soft-select-option:hover:not(:disabled){background:color-mix(in srgb,#fff 8%,transparent);border-color:transparent;}
-.dam-wh-soft-select-list{background:var(--dsw-alias-bg-layer-1);border-color:color-mix(in srgb,var(--dsw-alias-border-l1) 80%,transparent);box-shadow:0 12px 32px rgba(0,0,0,.55);}
+.dam-wh-soft-select-list,.dam-wh-legend-popover{background:var(--dsw-alias-bg-layer-1);border-color:color-mix(in srgb,var(--dsw-alias-border-l1) 80%,transparent);box-shadow:0 12px 32px rgba(0,0,0,.55);}
+.dam-wh-legend-btn:hover:not(:disabled){background:color-mix(in srgb,#fff 8%,transparent);border-color:transparent;}
 .dam-wh-icon-btn:hover{background:color-mix(in srgb,var(--dsw-alias-bg-layer-2) 80%,#fff 8%);border-color:transparent;}
 .dam-wh-badge--scope-user{color:#93c5fd;background:color-mix(in srgb,#3b82f6 18%,transparent);border-color:color-mix(in srgb,#60a5fa 36%,transparent);}
 .dam-wh-badge--scope-project{color:var(--dam-proj-fg-dark,#6ee7b7);background:color-mix(in srgb,var(--dam-proj-accent,#10b981) 18%,transparent);border-color:color-mix(in srgb,var(--dam-proj-fg-dark,#6ee7b7) 36%,transparent);}

@@ -1493,4 +1493,61 @@ describe('scope badges, quick source filtering, and summarize model selector (is
     expect(container.textContent).toContain('removed/old-mini')
     expect(container.textContent).toContain('避免误用当前会话模型')
   })
+
+  it('caps inline graph legend items when there are more than 3 projects and toggles source focus', async () => {
+    const request = await setup(undefined, [], zh, true)
+    const original = request.getMockImplementation()!
+    const manySources = [
+      { sourceId: 'user', scope: 'user' as const, label: '全局记忆', count: 1 },
+      { sourceId: 'proj-a', scope: 'project' as const, label: 'alpha', count: 3 },
+      { sourceId: 'proj-b', scope: 'project' as const, label: 'beta', count: 2 },
+      { sourceId: 'proj-c', scope: 'project' as const, label: 'gamma', count: 1 },
+      { sourceId: 'proj-d', scope: 'project' as const, label: 'delta', count: 1 },
+    ]
+    request.mockImplementation(async (name, payload, method) => {
+      if (name === 'groups.all') return { ...listing, sources: manySources }
+      if (name === 'relatedness.graphAll') {
+        return {
+          nodes: [
+            { name: 'u1', title: '全局项', type: 'user', scope: 'user', sourceId: 'user', degree: 1 },
+            { name: 'a1', title: 'A1', type: 'project', scope: 'project', sourceId: 'proj-a', degree: 1 },
+            { name: 'a2', title: 'A2', type: 'project', scope: 'project', sourceId: 'proj-a', degree: 1 },
+            { name: 'b1', title: 'B1', type: 'project', scope: 'project', sourceId: 'proj-b', degree: 1 },
+            { name: 'c1', title: 'C1', type: 'project', scope: 'project', sourceId: 'proj-c', degree: 1 },
+            { name: 'd1', title: 'D1', type: 'project', scope: 'project', sourceId: 'proj-d', degree: 1 },
+          ],
+          edges: [],
+          thresholds: { weak: 20, strong: 60 },
+        }
+      }
+      return original(name, payload, method)
+    })
+
+    await click('刷新')
+    const legend = container.querySelector('[aria-label="关系图颜色图例"]')!
+    expect(legend).not.toBeNull()
+    expect(legend.textContent).toContain('全局记忆')
+    expect(legend.textContent).toContain('项目 · alpha')
+    expect(legend.textContent).toContain('项目 · beta')
+    expect(legend.textContent).toContain('+2 个项目')
+
+    // 点击全局记忆图例切换聚焦
+    const globalBtn = Array.from(legend.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('全局记忆'))!
+    await act(async () => { globalBtn.click() })
+    expect(globalBtn.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => { globalBtn.click() })
+    expect(globalBtn.getAttribute('aria-pressed')).toBe('false')
+
+    // 展开溢出浮层并选择其中一个隐藏项目进行聚焦
+    const moreBtn = legend.querySelector<HTMLButtonElement>('[aria-label="展开更多项目图例"]')!
+    await act(async () => { moreBtn.click() })
+    const popover = container.querySelector('[aria-label="全部项目图例"]')!
+    expect(popover).not.toBeNull()
+    expect(popover.textContent).toContain('项目 · gamma')
+    expect(popover.textContent).toContain('项目 · delta')
+    const gammaItem = Array.from(popover.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('项目 · gamma'))!
+    await act(async () => { gammaItem.click() })
+    expect(container.querySelector('[aria-label="全部项目图例"]')).toBeNull()
+    expect(moreBtn.getAttribute('aria-pressed')).toBe('true')
+  })
 })
