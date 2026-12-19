@@ -32,7 +32,7 @@ import { decideReminderRoute } from './reminder-routing.ts'
 import { listProjects } from './projects.ts'
 import { readTopicRegistry } from './topics.ts'
 import { MEMORY_FEATURES } from './features.ts'
-import { sanitizeModelIdentifier } from './summarize-model.ts'
+import { parseSummarizeConfig } from './summarize-model.ts'
 
 export const name = PACKAGE_NAME
 export const inject = ['tools', 'systemPrompt']
@@ -152,30 +152,17 @@ export function normalizeConfig(input: ConfigInput): Config {
     throw new Error('notifyDoneMinSeconds must be an integer between 10 and 3600')
   }
   // 总结用模型（可选）：两项要么同时省略/为空，要么同时为合法非空标识符。
-  const rawProvider = typeof input.autoSummarizeProvider === 'string' ? input.autoSummarizeProvider.trim() : undefined
-  const rawModel = typeof input.autoSummarizeModel === 'string' ? input.autoSummarizeModel.trim() : undefined
-  const hasProvider = rawProvider !== undefined && rawProvider.length > 0
-  const hasModel = rawModel !== undefined && rawModel.length > 0
-  if (hasProvider !== hasModel) {
-    throw new Error('autoSummarizeProvider and autoSummarizeModel must both be set or both be omitted')
-  }
-  let autoSummarizeProvider: string | undefined
-  let autoSummarizeModel: string | undefined
-  if (hasProvider && hasModel) {
-    const cleanProvider = sanitizeModelIdentifier(rawProvider)
-    const cleanModel = sanitizeModelIdentifier(rawModel)
-    if (cleanProvider === null) throw new Error('Invalid autoSummarizeProvider')
-    if (cleanModel === null) throw new Error('Invalid autoSummarizeModel')
-    autoSummarizeProvider = cleanProvider
-    autoSummarizeModel = cleanModel
-  }
+  const selection = parseSummarizeConfig(input.autoSummarizeProvider, input.autoSummarizeModel)
   // Strip a persisted legacy edition field even if the host schema forwards unknown keys.
   const clean = { ...input } as ConfigInput & { edition?: unknown }
   delete clean.edition
-  if (autoSummarizeProvider === undefined) delete clean.autoSummarizeProvider
-  else clean.autoSummarizeProvider = autoSummarizeProvider
-  if (autoSummarizeModel === undefined) delete clean.autoSummarizeModel
-  else clean.autoSummarizeModel = autoSummarizeModel
+  if (selection) {
+    clean.autoSummarizeProvider = selection.provider
+    clean.autoSummarizeModel = selection.model
+  } else {
+    delete clean.autoSummarizeProvider
+    delete clean.autoSummarizeModel
+  }
   return { ...clean, maxBytes, notifyDoneMinSeconds }
 }
 

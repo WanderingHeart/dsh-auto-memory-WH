@@ -18,7 +18,7 @@ interface Row { name: string; scope?: Scope; sourceId?: string; origin?: string;
 interface SourceSummaryView { sourceId: string; scope: Scope; label: string; path?: string; count: number }
 interface SummarizeModelRefView { provider: string; model: string }
 interface AvailableModelView { provider: string; providerName: string; id: string; name: string; description?: string }
-interface SummarizeModelStrategyView { source: 'settings' | 'config' | 'session'; provider?: string; model?: string }
+interface SummarizeModelStrategyView { source: 'settings' | 'config' | 'session'; provider?: string; model?: string; blocked?: string }
 interface SummarizeModelStateView { settingsSelection: SummarizeModelRefView | null; configSelection: SummarizeModelRefView | null; effectiveSource: 'settings' | 'config' | 'session'; effectiveModel: SummarizeModelRefView | null; availableModels: AvailableModelView[]; catalogAvailable: boolean; effectiveModelAvailable: boolean; unavailableReason?: string; warning?: string }
 interface SkipBreakdownView { empty?: boolean; duplicate?: number; lowImportance?: number; lowQuality?: number; chitchat?: number; invalid?: number; missingEvidence?: number; writeErrors?: number }
 interface ConsolidationRunView { at: number; trigger?: string; sessionKey?: string; outcome: string; reason?: string; maxTokens?: number; chunks?: number; candidates?: number; created: number; updated: number; superseded: number; skipped: number; skipDetail?: SkipBreakdownView }
@@ -376,6 +376,7 @@ function SoftSelect({
 }
 
 function summarizeModelStrategyLabel(strategy: SummarizeModelStrategyView | undefined): string {
+  if (strategy?.blocked) return '设置异常，已暂停总结，请检查 settings.json'
   if (!strategy || strategy.source === 'session' || !strategy.provider || !strategy.model) return '跟随当前会话模型'
   const origin = strategy.source === 'settings' ? '面板设置' : '插件配置'
   return `已锁定 ${strategy.provider} / ${strategy.model}（${origin}）`
@@ -1325,6 +1326,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
     setSummaryNote('')
     try {
       const decoded = rawValue === '' ? null : decodeModelOption(rawValue)
+      if (rawValue !== '' && !decoded) throw new Error('模型选项无效，请刷新后重新选择。')
       const next = await request('consolidation.modelSet', decoded ? { provider: decoded.provider, model: decoded.model } : { provider: null, model: null }, 'POST') as SummarizeModelStateView
       setSummaryModelState(next)
       setSummaryNote(next.settingsSelection
@@ -1376,7 +1378,8 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
         group.models.push(item)
       }
     }
-    const selectedModelValue = summaryModelState?.settingsSelection
+    const settingsInvalid = summaryModelState?.unavailableReason === 'settings-invalid'
+    const selectedModelValue = settingsInvalid ? 'settings-invalid' : summaryModelState?.settingsSelection
       ? encodeModelOption(summaryModelState.settingsSelection.provider, summaryModelState.settingsSelection.model)
       : ''
     const selectedMissingFromCatalog = Boolean(
@@ -1407,6 +1410,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
               disabled={busy || summaryRunning !== null || summaryModelSaving}
               value={selectedModelValue}
               options={[
+                ...(settingsInvalid ? [{ value: 'settings-invalid', label: '设置异常，已暂停总结' }] : []),
                 { value: '', label: defaultOptionLabel },
                 ...(selectedMissingFromCatalog && summaryModelState.settingsSelection
                   ? [{ value: selectedModelValue, label: `当前不可用：${summaryModelState.settingsSelection.provider} / ${summaryModelState.settingsSelection.model}` }]
@@ -1420,7 +1424,9 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
               onChange={next => { void updateSummaryModel(next) }}
             />
           </div>
-          {!summaryModelState.effectiveModelAvailable && summaryModelState.effectiveModel ? (
+          {settingsInvalid ? (
+            <p className="dam-wh-summary-warn" role="alert">{summaryModelState.warning ?? '已暂停总结，请检查 settings.json。'}</p>
+          ) : !summaryModelState.effectiveModelAvailable && summaryModelState.effectiveModel ? (
             <p className="dam-wh-summary-warn" role="alert">所选模型（{summaryModelState.effectiveModel.provider} / {summaryModelState.effectiveModel.model}）当前不可用，已暂停总结以避免误用当前会话模型，请重新选择或切回跟随会话。</p>
           ) : summaryModelState.effectiveSource === 'settings' && summaryModelState.effectiveModel ? (
             <p className="dam-wh-note">自动与手动总结均使用此模型（已保存至 settings.json）。</p>
@@ -1429,7 +1435,7 @@ export function MemoryPage({ request, t }: MemoryPageProps): ReactNode {
           ) : (
             <p className="dam-wh-note">{summaryModelState.availableModels.length > 0 ? '默认跟随当前会话模型；可单独锁定低成本模型。' : '默认跟随当前会话模型（当前宿主未列出可选模型）。'}</p>
           )}
-          {summaryModelState.warning && <p className="dam-wh-summary-warn">{summaryModelState.warning}</p>}
+          {!settingsInvalid && summaryModelState.warning && <p className="dam-wh-summary-warn">{summaryModelState.warning}</p>}
         </div>}
         {summarySessions === null && <p role="status">正在读取会话…</p>}
         {summarySessions?.length === 0 && <p role="status">没有可总结的活跃会话。只有在宿主内存里、且包含对话内容的会话才会列出。{summaryDiag && `（内存中 ${summaryDiag.captures} 个会话、${summaryDiag.routes} 个有模型路由、${summaryDiag.agents} 个活跃代理）`}</p>}

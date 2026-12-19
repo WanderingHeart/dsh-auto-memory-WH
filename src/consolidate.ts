@@ -46,6 +46,7 @@ import { collectInstructionDigest, INSTRUCTION_DIGEST_MAX_CHARS } from './instru
 import { sha256 } from './storage-safety.ts'
 import {
   normalizeSummarizeModelRef,
+  parseSummarizeConfig,
   resolveEffectiveSummarizeStrategySync,
   resolveSummarizeModelState,
   verifyExplicitSummarizeModel,
@@ -851,10 +852,7 @@ export interface ConsolidationHandle {
 export function registerConsolidation(ctx: Context, store: MemoryStore, options: ConsolidationOptions): ConsolidationHandle {
   const captures = new Map<string, SessionCapture>()
   const stats = new ConsolidationStats({ persistenceRoot: options.persistenceRoot })
-  const configModelSelection = normalizeSummarizeModelRef({
-    provider: options.autoSummarizeProvider,
-    model: options.autoSummarizeModel,
-  })
+  const configModelSelection = parseSummarizeConfig(options.autoSummarizeProvider, options.autoSummarizeModel)
   // autoSummarize=false 时无固化,但仍保留 USER 捕获(#18 相关性截断的词集源,
   // 与固化开关解耦——注入侧的相关性不应依赖后台总结是否开启)
   const active = new Set<Promise<unknown>>()
@@ -1012,20 +1010,14 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     // 决定本次固化使用的模型路由：面板 settings.json 覆盖 > 插件 Config 指定 > 跟随当前会话模型。
     // 若用户显式指定了总结模型但该模型在当前宿主不可用，必须安全中止并提示，绝不偷偷回退到会话高价模型。
     const strategy = resolveEffectiveSummarizeStrategySync(options.persistenceRoot, configModelSelection)
-    let provider: string
-    let model: string
-    if (strategy.source !== 'session' && strategy.provider && strategy.model) {
-      provider = strategy.provider
-      model = strategy.model
-    } else if (sessionProvider !== undefined && sessionModel !== undefined) {
-      provider = sessionProvider
-      model = sessionModel
-    } else {
-      return { ok: false, reason: 'llm-unavailable' }
-    }
+    const target = strategy.source === 'session'
+      ? normalizeSummarizeModelRef({ provider: sessionProvider, model: sessionModel })
+      : strategy
+    if (!target) return { ok: false, reason: 'llm-unavailable' }
 
     const fingerprint = transcriptFingerprint(lines)
-    const modelKey = `${provider}/${model}`
+    // 阻断标记不含斜杠，修复配置后不会误抑制真实模型的重试。
+    const modelKey = 'blocked' in target ? target.blocked : `${target.provider}/${target.model}`
     // 把“已尝试”与“已处理”分开：自动触发在同一待处理内容、同一输出上限、同一模型下最多尝试一次，
     // 防止闲置定时器每隔一小时反复烧费；新消息、配置/模型变更或用户手动点击重试时立刻放行。
     if (trigger !== 'manual') {
@@ -1070,6 +1062,12 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
       })
     }
 
+    if ('blocked' in target) {
+      ctx.logger.warn('[dsh-auto-memory-wh] ' + target.warning)
+      recordFailure('model-unavailable', { reason: target.blocked })
+      return { ok: false, reason: 'configured-model-unavailable' }
+    }
+    const { provider, model } = target
     if (strategy.source !== 'session') {
       const check = await verifyExplicitSummarizeModel(ctx, { provider, model })
       if (!check.available) {

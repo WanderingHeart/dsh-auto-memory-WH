@@ -75,7 +75,7 @@ function makeFakeContext(llmSpec: FakeLlmSpec) {
   const dispose = async () => {
     for (const d of disposers) await d()
   }
-  return { ctx, emit, streamCalls, dispose }
+  return { ctx, emit, streamCalls, dispose, llm }
 }
 
 function feedConversation(emit: (event: string, ...args: unknown[]) => void, sessionId: string, cwd: string, route?: { provider: string; model: string }) {
@@ -131,6 +131,116 @@ describe('summarize model selection, persistence, and safe no-fallback', () => {
 
   afterEach(async () => {
     await fs.rm(root, { recursive: true, force: true })
+  })
+
+  const sessionRoute = { provider: 'expensive', model: 'opus-max' }
+  const pinned = { provider: 'budget', model: 'mini' }
+  function setup(config = false) {
+    const fake = makeFakeContext({
+      providers: [sessionRoute, pinned].map(({ provider, model }) =>
+        ({ id: provider, name: provider, models: [{ id: model, name: model }] })),
+    })
+    const handle = registerConsolidation(fake.ctx, store, {
+      autoSummarize: true, autoSummarizeMaxMemories: 5, autoSummarizeMaxTokens: 2048,
+      autoSummarizeMinTurns: 2, autoSummarizeMinChars: 100, autoSummarizeDedupe: true,
+      autoSummarizeIdleMinutes: 1, enableUserScope: true, minImportance: 4, persistenceRoot: root,
+      ...(config ? { autoSummarizeProvider: pinned.provider, autoSummarizeModel: pinned.model } : {}),
+    })
+    return { fake, handle }
+  }
+
+  it.each([
+    ['broken JSON', '{', false],
+    ['broken JSON with plugin default', '{', true],
+    ['missing model', '{"summarizeModel":{"provider":"budget"}}', false],
+    ['null override', '{"summarizeModel":null}', false],
+    ['invalid root', '[]', false],
+    ['oversized file', ' '.repeat(65536) + '{}', false],
+    ['directory', undefined, false],
+  ] as const)('blocks manual fallback on %s, keeping the pending transcript', async (_, raw, config) => {
+    const { fake, handle } = setup(config)
+    try {
+      const file = join(root, SETTINGS_FILE)
+      if (raw === undefined) await fs.mkdir(file)
+      else await fs.writeFile(file, raw)
+      feedConversation(fake.emit, 'pending', projectCwd, sessionRoute)
+      const result = await handle.summarize('pending' as SessionId)
+      expect(fake.streamCalls).toEqual([])
+      expect(result).toMatchObject({ ok: false, reason: 'configured-model-unavailable' })
+      expect(handle.stats()).toMatchObject({ lastOutcome: 'model-unavailable', lastReason: 'settings-invalid' })
+      expect(handle.recent(1)[0]?.lines).toBe(3)
+      expect(await handle.summarizeModelState()).toMatchObject({
+        effectiveSource: 'settings', effectiveModel: null, effectiveModelAvailable: false,
+        unavailableReason: 'settings-invalid', warning: expect.stringContaining('暂停'),
+      })
+      if (raw === undefined) await fs.rmdir(file)
+      await fs.writeFile(file, JSON.stringify({ summarizeModel: pinned }))
+      expect((await handle.summarize('pending' as SessionId)).ok).toBe(true)
+      expect(fake.streamCalls).toEqual([pinned])
+    } finally { await fake.dispose() }
+  })
+
+  it.each(['idle', 'dispose'])('rechecks damaged settings on %s', async trigger => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { fake, handle } = setup()
+    try {
+      await writeSettingsSummarizeModel(root, pinned)
+      const session = feedConversation(fake.emit, trigger, projectCwd, sessionRoute)
+      await fs.writeFile(join(root, SETTINGS_FILE), '{')
+      if (trigger === 'idle') await vi.advanceTimersByTimeAsync(60001)
+      else fake.emit('agent/disposed', { agent: { session, options: sessionRoute } })
+      await handle.flush()
+      expect(fake.streamCalls).toEqual([])
+      expect(handle.stats()).toMatchObject({ lastTrigger: trigger, lastOutcome: 'model-unavailable' })
+    } finally { vi.useRealTimers(); await fake.dispose() }
+  })
+
+  it('still follows the session on missing settings or intentional reset', async () => {
+    const { fake, handle } = setup()
+    try {
+      for (const id of ['missing', 'reset']) {
+        if (id === 'reset') {
+          await handle.setSummarizeModel(pinned)
+          await handle.setSummarizeModel(null)
+        }
+        feedConversation(fake.emit, id, projectCwd, sessionRoute)
+        await handle.summarize(id as SessionId)
+      }
+      expect(fake.streamCalls).toEqual([sessionRoute, sessionRoute])
+    } finally { await fake.dispose() }
+  })
+
+  it.each(['providers', 'models', 'exception', 'empty', 'stream-error'])('handles catalog and stream errors without rerouting: %s', async mode => {
+    const { fake, handle } = setup(true)
+    try {
+      if (mode === 'providers') vi.spyOn(fake.llm, 'listProviders').mockReturnValue({} as never)
+      if (mode === 'models') vi.spyOn(fake.llm, 'listModels').mockResolvedValue({} as never)
+      if (mode === 'exception') vi.spyOn(fake.llm, 'listModels').mockRejectedValue(new Error('catalog offline'))
+      if (mode === 'empty') vi.spyOn(fake.llm, 'listModels').mockResolvedValue([])
+      if (mode === 'stream-error') vi.spyOn(fake.llm, 'stream').mockImplementation(() => {
+        throw new Error('stream offline')
+      })
+      feedConversation(fake.emit, 'catalog', projectCwd, sessionRoute)
+      const state = await handle.summarizeModelState()
+      const result = await handle.summarize('catalog' as SessionId)
+      if (mode === 'empty') {
+        expect(fake.streamCalls).toEqual([pinned])
+      } else if (mode === 'stream-error') {
+        expect(result.ok).toBe(false)
+        expect(fake.llm.stream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(pinned))
+      } else {
+        expect(state.unavailableReason).toBe('provider-error')
+        expect(result).toMatchObject({ ok: false, reason: 'configured-model-unavailable' })
+        expect(fake.streamCalls).toEqual([])
+      }
+    } finally { await fake.dispose() }
+  })
+
+  it('preserves unreadable settings instead of overwriting unrelated keys', async () => {
+    const path = join(root, SETTINGS_FILE)
+    await fs.writeFile(path, '{"other":1,')
+    await expect(writeSettingsSummarizeModel(root, pinned)).rejects.toThrow(/READ_ONLY/)
+    expect(await fs.readFile(path, 'utf8')).toBe('{"other":1,')
   })
 
   it('persists summarizeModel in settings.json while preserving existing keys and clearing cleanly', async () => {

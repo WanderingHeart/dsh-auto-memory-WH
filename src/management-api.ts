@@ -20,7 +20,7 @@ import { applyChangeset, buildChangeset, verifyChangeset } from './sync.ts'
 import { qualityReport, type QualityIndexUsage } from './quality.ts'
 import type { ConsolidationSnapshot } from './consolidation-stats.ts'
 import type { ConsolidationDiagnostics, ConsolidationRunOutcome, ConsolidationSessionInfo } from './consolidate.ts'
-import type { SummarizeModelRef, SummarizeModelSelectionState } from './summarize-model.ts'
+import { normalizeSummarizeModelRef, type SummarizeModelRef, type SummarizeModelSelectionState } from './summarize-model.ts'
 import { listProjects } from './projects.ts'
 import { MEMORY_FEATURES } from './features.ts'
 import {
@@ -256,13 +256,12 @@ export function registerMemoryApi(ctx: Context, store: MemoryStore, root: string
   })
   route('consolidation.modelSet', 'POST', ['provider', 'model'], async data => {
     if (!config.consolidationModelSet) throw new ApiError('FEATURE_UNAVAILABLE', '当前宿主没有提供总结模型配置。', 400)
-    const rawProvider = data.provider === null || data.provider === undefined ? '' : String(data.provider).trim()
-    const rawModel = data.model === null || data.model === undefined ? '' : String(data.model).trim()
-    if ((rawProvider.length === 0) !== (rawModel.length === 0)) {
-      throw new ApiError('INVALID_INPUT', '请同时指定模型提供方与模型名称，或同时清空以恢复默认。')
+    const reset = data.provider === null && data.model === null
+    const next = normalizeSummarizeModelRef(data)
+    if (!reset && !next) {
+      throw new ApiError('INVALID_INPUT', '请指定有效的模型提供方与模型名称，或将两项均设为 null 以恢复默认。')
     }
     try {
-      const next = rawProvider.length === 0 ? null : { provider: rawProvider, model: rawModel }
       return await config.consolidationModelSet(next)
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
