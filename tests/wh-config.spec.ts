@@ -77,6 +77,10 @@ describe('WH configuration compatibility', () => {
     }))
     expect(blanks.autoSummarizeProvider).toBeUndefined()
     expect(blanks.autoSummarizeModel).toBeUndefined()
+    expect(() => plugin.normalizeConfig(plugin.Config({ autoSummarizeProvider: null, autoSummarizeModel: null })))
+      .toThrow(/autoSummarizeProvider/)
+    expect(() => plugin.normalizeConfig({ ...empty, autoSummarizeProvider: false as never, autoSummarizeModel: 1 as never }))
+      .toThrow(/autoSummarizeProvider/)
 
     expect(() => plugin.normalizeConfig(plugin.Config({ autoSummarizeProvider: 'deepseek' })))
       .toThrow(/autoSummarizeProvider and autoSummarizeModel/)

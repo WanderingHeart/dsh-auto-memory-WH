@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.1] — 2026-12-19
+
+- Pause manual, idle and end-of-session summaries when saved model settings cannot be read or validated. Keep pending content available for retry and show the problem in the panel.
+- Reject malformed model configuration and catalog responses. Preserve unrelated settings and require an explicit reset to clear the selected model.
+- Continue to follow the plugin default or session model when no override is set.
+
 ## [1.3.0] — 2026-12-15
 
 - **Clear global vs. project memory labeling in the full memory list** (fixes #10):

@@ -1507,6 +1507,15 @@ describe('scope badges, quick source filtering, and summarize model selector (is
     await act(async () => { container.querySelector<HTMLButtonElement>('button.dam-wh-summary-row')?.click() })
     expect(container.textContent).toContain('removed/old-mini')
     expect(container.textContent).toContain('避免误用当前会话模型')
+
+    Object.assign(modelState, {
+      settingsSelection: null, effectiveModel: null, effectiveModelAvailable: false,
+      unavailableReason: 'settings-invalid', warning: '设置损坏，已暂停总结。',
+    })
+    await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="刷新总结会话"]')?.click() })
+    expect(container.querySelector('.dam-wh-summary-model [role="alert"]')?.textContent).toBe('设置损坏，已暂停总结。')
+    expect(container.querySelector('[aria-label="总结模型"]')?.textContent).toContain('设置异常，已暂停总结')
+    expect(container.textContent).not.toContain('默认跟随当前会话模型')
   })
 
   it('caps inline graph legend items when there are more than 3 projects and toggles source focus', async () => {

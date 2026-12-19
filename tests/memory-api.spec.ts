@@ -364,6 +364,10 @@ describe('scope metadata, source filtering, and summarize model routes (issue #1
     expect(setRes.data.settingsSelection).toEqual({ provider: 'deepseek', model: 'deepseek-chat' })
     expect(setRes.data.effectiveSource).toBe('settings')
 
+    for (const payload of [{}, { model: null }, { provider: [], model: [] }, { provider: 1, model: false }, { provider: '', model: '' }]) {
+      expect((await call('consolidation.modelSet', payload)).status).toBe(400)
+      expect(selected).toEqual({ provider: 'deepseek', model: 'deepseek-chat' })
+    }
     const resetRes = await call('consolidation.modelSet', { provider: null, model: null })
     expect(resetRes.status).toBe(200)
     expect(resetRes.data.settingsSelection).toBeNull()

@@ -46,11 +46,10 @@ export interface AvailableLlmModel {
 
 export type SummarizeModelSource = 'settings' | 'config' | 'session'
 
-export interface SummarizeModelStrategySummary {
-  source: SummarizeModelSource
-  provider?: string
-  model?: string
-}
+export type SummarizeModelStrategySummary =
+  | { source: 'session' }
+  | ({ source: 'settings' | 'config' } & SummarizeModelRef)
+  | { source: 'settings'; blocked: 'settings-invalid'; warning: string }
 
 export interface SummarizeModelSelectionState {
   /** 保存在 memory-wh/settings.json 中的显式覆盖（null 表示未在面板覆盖）。 */
@@ -59,7 +58,7 @@ export interface SummarizeModelSelectionState {
   configSelection: SummarizeModelRef | null
   /** 当前实际生效的策略来源：settings > config > session。 */
   effectiveSource: SummarizeModelSource
-  /** 当前生效的显式模型（effectiveSource === 'session' 时为 null）。 */
+  /** 跟随会话或设置损坏时为 null，后者同时标记为不可用。 */
   effectiveModel: SummarizeModelRef | null
   /** 宿主当前已注册的可用模型清单。 */
   availableModels: AvailableLlmModel[]
@@ -68,7 +67,7 @@ export interface SummarizeModelSelectionState {
   /** 显式指定的模型在当前宿主是否可用（跟随会话时恒为 true）。 */
   effectiveModelAvailable: boolean
   /** 不可用或配置读取异常时的结构化说明。 */
-  unavailableReason?: 'llm-unavailable' | 'provider-missing' | 'model-missing' | 'provider-error'
+  unavailableReason?: 'llm-unavailable' | 'provider-missing' | 'model-missing' | 'provider-error' | 'settings-invalid'
   warning?: string
 }
 
@@ -101,10 +100,29 @@ export function normalizeSummarizeModelRef(raw: unknown): SummarizeModelRef | nu
   return { provider, model }
 }
 
-/**
- * 同步读取 `<rootDir>/settings.json` 中的 `summarizeModel` 字段。
- * 文件不存在、损坏或不是常规文件时静默返回 null，绝不拖垮启动或会话总结。
- */
+/** 两项都省略或留空才允许跟随会话，不能把类型异常归一化为未指定。 */
+export function parseSummarizeConfig(provider: unknown, model: unknown): SummarizeModelRef | null {
+  if (provider !== undefined && typeof provider !== 'string') throw new Error('Invalid autoSummarizeProvider')
+  if (model !== undefined && typeof model !== 'string') throw new Error('Invalid autoSummarizeModel')
+  if (!provider?.trim() && !model?.trim()) return null
+  if (!provider?.trim() || !model?.trim()) {
+    throw new Error('autoSummarizeProvider and autoSummarizeModel must both be set or both be omitted')
+  }
+  const cleanProvider = sanitizeModelIdentifier(provider)
+  const cleanModel = sanitizeModelIdentifier(model)
+  if (cleanProvider === null) throw new Error('Invalid autoSummarizeProvider')
+  if (cleanModel === null) throw new Error('Invalid autoSummarizeModel')
+  return { provider: cleanProvider, model: cleanModel }
+}
+
+function parseSettings(data: Buffer): Record<string, unknown> {
+  if (data.length > MAX_SETTINGS_BYTES) throw new Error('Oversized settings')
+  const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data))
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid settings')
+  return parsed as Record<string, unknown>
+}
+
+/** 只有文件或键确实不存在才视为未指定。读到异常时保留阻断原因。 */
 export function readSettingsSummarizeModelSync(rootDir: string | undefined): {
   selection: SummarizeModelRef | null
   warning?: string
@@ -113,26 +131,20 @@ export function readSettingsSummarizeModelSync(rootDir: string | undefined): {
   try {
     assertNoLinksSync(rootDir)
     const file = inside(rootDir, SETTINGS_FILE)
-    if (!existsSync(file)) return { selection: null }
-    const stat = lstatSync(file)
+    const stat = lstatSync(file, { throwIfNoEntry: false })
+    if (!stat) return { selection: null }
     if (!stat.isFile() || stat.size > MAX_SETTINGS_BYTES) {
-      return { selection: null, warning: 'settings.json 超过大小限制或不是普通文件，已忽略其中模型覆盖。' }
+      return { selection: null, warning: 'settings.json 超过大小限制或不是普通文件，已暂停总结。' }
     }
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { selection: null, warning: 'settings.json 格式无效，已忽略其中模型覆盖。' }
-    }
-    if (parsed.summarizeModel === undefined || parsed.summarizeModel === null) {
-      return { selection: null }
-    }
+    const parsed = parseSettings(readFileSync(file))
+    if (!Object.hasOwn(parsed, 'summarizeModel')) return { selection: null }
     const ref = normalizeSummarizeModelRef(parsed.summarizeModel)
     if (ref === null) {
-      return { selection: null, warning: 'settings.json 中的 summarizeModel 字段无效，已忽略。' }
+      return { selection: null, warning: 'settings.json 中的 summarizeModel 无效，已暂停总结。请重新选择模型或明确恢复默认。' }
     }
     return { selection: ref }
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return { selection: null }
-    return { selection: null, warning: '无法读取 settings.json，已暂时忽略其中的模型覆盖。' }
+  } catch {
+    return { selection: null, warning: '无法读取或解析 settings.json，已暂停总结。请修复文件后刷新。' }
   }
 }
 
@@ -184,15 +196,10 @@ export async function writeSettingsSummarizeModel(
   const file = inside(rootDir, SETTINGS_FILE)
   let base: Record<string, unknown> = {}
   try {
-    const raw = (await readRegular(file, MAX_SETTINGS_BYTES)).toString('utf8')
-    const parsed = JSON.parse(raw) as unknown
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      base = { ...(parsed as Record<string, unknown>) }
-    }
+    base = parseSettings(await readRegular(file, MAX_SETTINGS_BYTES))
   } catch (error) {
     if (errorCode(error) !== 'ENOENT') {
-      // 文件损坏时以干净对象覆盖，仅在确认可读性异常非 ENOENT 时保底重写
-      base = {}
+      throw new Error('READ_ONLY: 无法安全读取 settings.json，请先修复文件。未覆盖原设置。')
     }
   }
   if (normalized === null) {
@@ -200,7 +207,11 @@ export async function writeSettingsSummarizeModel(
   } else {
     base.summarizeModel = normalized
   }
-  await durableWrite(file, JSON.stringify(base, null, 2) + '\n')
+  const serialized = JSON.stringify(base, null, 2) + '\n'
+  if (Buffer.byteLength(serialized) > MAX_SETTINGS_BYTES) {
+    throw new Error('READ_ONLY: 保存后 settings.json 将超出大小限制。未覆盖原设置。')
+  }
+  await durableWrite(file, serialized)
   return normalized
 }
 
@@ -221,7 +232,8 @@ export async function listHostLlmModels(ctx: Context): Promise<{
   }
   let rawProviders: ReadonlyArray<{ id: string; name?: string }>
   try {
-    rawProviders = llm.listProviders() ?? []
+    rawProviders = llm.listProviders()
+    if (!Array.isArray(rawProviders)) return { catalogAvailable: false, models: [], providers: [] }
   } catch {
     return { catalogAvailable: false, models: [], providers: [] }
   }
@@ -291,7 +303,8 @@ export async function verifyExplicitSummarizeModel(
   }
   let providers: ReadonlyArray<{ id: string }>
   try {
-    providers = llm.listProviders() ?? []
+    providers = llm.listProviders()
+    if (!Array.isArray(providers)) return { available: false, reason: 'provider-error' }
   } catch {
     return { available: false, reason: 'provider-error' }
   }
@@ -303,7 +316,8 @@ export async function verifyExplicitSummarizeModel(
   }
   try {
     const models = await llm.listModels(target.provider)
-    if (Array.isArray(models) && models.length > 0 && !models.some(item => item?.id === target.model)) {
+    if (!Array.isArray(models)) return { available: false, reason: 'provider-error' }
+    if (models.length > 0 && !models.some(item => item?.id === target.model)) {
       return { available: false, reason: 'model-missing' }
     }
     return { available: true }
@@ -317,7 +331,8 @@ export function resolveEffectiveSummarizeStrategySync(
   rootDir: string | undefined,
   configSelection: SummarizeModelRef | null,
 ): SummarizeModelStrategySummary {
-  const { selection: settingsSelection } = readSettingsSummarizeModelSync(rootDir)
+  const { selection: settingsSelection, warning } = readSettingsSummarizeModelSync(rootDir)
+  if (warning !== undefined) return { source: 'settings', blocked: 'settings-invalid', warning }
   if (settingsSelection !== null) {
     return { source: 'settings', provider: settingsSelection.provider, model: settingsSelection.model }
   }
@@ -333,22 +348,18 @@ export async function resolveSummarizeModelState(
   rootDir: string | undefined,
   configSelection: SummarizeModelRef | null,
 ): Promise<SummarizeModelSelectionState> {
-  const { selection: settingsSelection, warning } = readSettingsSummarizeModelSync(rootDir)
-  const effectiveSource: SummarizeModelSource = settingsSelection !== null
-    ? 'settings'
-    : configSelection !== null
-      ? 'config'
-      : 'session'
-  const effectiveModel = effectiveSource === 'settings'
-    ? settingsSelection
-    : effectiveSource === 'config'
-      ? configSelection
-      : null
+  const strategy = resolveEffectiveSummarizeStrategySync(rootDir, configSelection)
+  const effectiveSource = strategy.source
+  const effectiveModel = 'provider' in strategy ? { provider: strategy.provider, model: strategy.model } : null
+  const settingsSelection = effectiveSource === 'settings' ? effectiveModel : null
 
   const catalog = await listHostLlmModels(ctx)
   let effectiveModelAvailable = true
   let unavailableReason: SummarizeModelSelectionState['unavailableReason']
-  if (effectiveModel !== null) {
+  if ('blocked' in strategy) {
+    effectiveModelAvailable = false
+    unavailableReason = strategy.blocked
+  } else if (effectiveModel !== null) {
     const check = await verifyExplicitSummarizeModel(ctx, effectiveModel)
     effectiveModelAvailable = check.available
     unavailableReason = check.reason
@@ -363,6 +374,6 @@ export async function resolveSummarizeModelState(
     catalogAvailable: catalog.catalogAvailable,
     effectiveModelAvailable,
     ...(unavailableReason !== undefined ? { unavailableReason } : {}),
-    ...(warning !== undefined ? { warning } : {}),
+    ...('blocked' in strategy ? { warning: strategy.warning } : {}),
   }
 }
