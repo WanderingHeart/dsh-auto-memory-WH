@@ -5,20 +5,21 @@ Every check is read-only with respect to daily DSH profiles and the user's real 
 ## One-command acceptance for a candidate
 
 ```powershell
-# Candidate metadata, packaging and audits only
-& 'C:\Program Files\nodejs\node.exe' scripts/verification/acceptance-suite.mjs 0.1.0-rc.11
+# Candidate metadata, packaging, storage matrices and audits only
+& 'C:\Program Files\nodejs\node.exe' scripts/verification/acceptance-suite.mjs 1.3.1
 
-# Add the packaged-host probes (requires the candidate to be installed in wh-s05)
-& 'C:\Program Files\nodejs\node.exe' scripts/verification/acceptance-suite.mjs 0.1.0-rc.11 --with-host
+# Full isolated acceptance including automatic wh-s05 reinstall and packaged DSH host probes (0.2.x & 0.3.x)
+& 'C:\Program Files\nodejs\node.exe' scripts/verification/acceptance-suite.mjs 1.3.1 --with-host --install-isolated --allow-download
 ```
 
-Steps: `typecheck` → `build` → `unit` → `pack` → `package-smoke` → `distribution` → `license`; with `--with-host` it also runs the audit-bridge lifecycle probe, the policy matrix, the installed session lifecycle, the peer topology and the host dependency inventory. The summary is written to `docs/evidence/S05-rcN-acceptance/summary.json`; the exit code is non-zero if any step fails. `--skip-build` skips the rebuild step.
+Steps: `typecheck` → `build` → `unit` → `edition-matrix` (single full-feature & `settings.json` fail-closed matrix) → `pack` → (`isolated-install` when `--install-isolated`) → `package-smoke` → `distribution` → `license` → 8 storage/upgrade drills; with `--with-host` it also runs `host-http-probe`, `host-audit-lifecycle`, `host-policy-matrix`, `host-session-lifecycle` (including `settings-invalid` recovery), `host-peer-topology`, and `host-dependency-inventory` via the shared `helpers/host-harness.cjs` adapter. The summary is written to `docs/evidence/S05-<version>-acceptance/summary.json`; the exit code is non-zero if any step fails. `--skip-build` skips the rebuild step.
 
 Prerequisites:
 
 - Node 24 (for `.ts` type stripping) and `npm` next to it.
-- To install/remove the candidate in the isolated profile, run `scripts/verification/isolated-cli.ps1` (see the comments in that file). Acceptance does not install anything.
-- Host probes must run with `ELECTRON_RUN_AS_NODE=1` and the Desktop executable, because the packaged DSH host lives inside `app.asar`. `acceptance-suite.mjs` sets this up itself.
+- Isolated installs use `scripts/verification/isolated-cli.ps1` (supports both DSH 0.2.x/0.3.x bundled CLI/pnpm and `-ForceReinstall`, strictly scoped under `.work/S05/`).
+- Host probes run via `helpers/host-harness.cjs` with `ELECTRON_RUN_AS_NODE=1` and the Desktop executable, automatically adapting DSH `0.2.x` (`authenticatedUrl` / `dsh-tool-executor-native`) and `0.3.x` (`dsh-host-authentication-token` / `dsh-tool-registry-native` / `sessionProjections`). `acceptance-suite.mjs` sets this up itself.
+- Follow-up release drills: `clean-environment-drill.mjs` (auto-detects previous `.work` tarball vs. current version for install/upgrade/rollback/restore), `compat-matrix.mjs`, and `release-readiness.mjs` (pass `--post-release` when re-verifying an already-published version).
 
 ## Individual probes
 

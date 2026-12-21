@@ -91,7 +91,7 @@ const unexpectedFiles = files.filter(name => !allowed.test(name))
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wh-repack-'))
 let repack
 try {
-  const packRaw = runNpm(['pack', '--ignore-scripts', '--pack-destination', tmp, '--json'], { cwd: repo })
+  const packRaw = runNpm(['pack', '--ignore-scripts', '--pack-destination', tmp, '--cache', path.join(tmp, 'npm-cache'), '--json'], { cwd: repo })
   const packed = JSON.parse(packRaw)[0]
   const repackArchive = path.join(tmp, packed.filename)
   const repackList = execFileSync('tar', ['-tzf', repackArchive], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/).map(s => s.replace(/^package\//, ''))

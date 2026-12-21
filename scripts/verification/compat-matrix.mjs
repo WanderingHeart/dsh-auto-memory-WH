@@ -120,7 +120,7 @@ const matrix = [
     node: process.versions.node,
     platform: `${process.platform}-${process.arch}`,
     status: 'measured',
-    evidence: ['S05-0.12.1-acceptance', 'S05-0.12.1', 'S05-release/clean-env-drill'],
+    evidence: [`${hostStage}-acceptance`, hostStage, 'S05-release/clean-env-drill'],
   },
   {
     dshVersion: '0.2.1-rc.5',

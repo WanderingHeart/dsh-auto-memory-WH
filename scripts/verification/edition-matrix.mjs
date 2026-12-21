@@ -1,3 +1,10 @@
+/**
+ * 单一完整版特性契约与总结模型设置保护矩阵（替代早期三档 edition 矩阵）。
+ * 验证：
+ * 1. MEMORY_FEATURES 全部 8 项核心能力均启用且契约完整；
+ * 2. parseSummarizeConfig 严格成对校验与异常类型拒绝；
+ * 3. settings.json 原子保存、保留无关键、损坏 JSON / 非法值 fail-closed 暂停总结且拒绝盲覆写。
+ */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -7,60 +14,86 @@ const here = dirname(fileURLToPath(import.meta.url))
 const repo = join(here, '..', '..')
 const stage = process.argv[2] ?? 'S05-edition-matrix'
 
-const { EDITIONS, EDITION_PROFILES, editionFeatures, editionProfile } = await import(
-  pathToFileURL(join(repo, 'src/editions.ts')).href
-)
-const { loadSettings, readEditionOverride, saveEditionOverride, saveSettings, settingsPath } = await import(
-  pathToFileURL(join(repo, 'src/settings.ts')).href
-)
+const { MEMORY_FEATURES } = await import(pathToFileURL(join(repo, 'src/features.ts')).href)
+const {
+  SETTINGS_FILE,
+  parseSummarizeConfig,
+  readSettingsSummarizeModelSync,
+  writeSettingsSummarizeModel,
+} = await import(pathToFileURL(join(repo, 'src/summarize-model.ts')).href)
 
 const checks = []
-function check(name, ok, detail) {
-  checks.push({ name, ok, detail })
+function check(name, ok, detail = '') {
+  checks.push({ name, ok: Boolean(ok), detail })
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`)
 }
 
-check('three-editions', EDITIONS.length === 3 && EDITIONS.join(',') === 'minimal,standard,full', EDITIONS.join(','))
-
-const minimal = EDITION_PROFILES.minimal
-const standard = EDITION_PROFILES.standard
-const full = EDITION_PROFILES.full
-
-check('minimal-budget', minimal.maxBytes === 2048 && minimal.auditMaxBytes === 262144, `${minimal.maxBytes}/${minimal.auditMaxBytes}`)
-check('standard-budget', standard.maxBytes === 4096 && standard.auditMaxBytes === 1048576, `${standard.maxBytes}/${standard.auditMaxBytes}`)
-check('full-budget', full.maxBytes === 4096 && full.auditMaxBytes === 1048576, `${full.maxBytes}/${full.auditMaxBytes}`)
-check('minimal-features-off', Object.values(minimal.features).every(value => value === false), 'all false')
+const expectedFeatureKeys = ['reminders', 'autoSummarize', 'autoBackup', 'merge', 'graph', 'importExport', 'migration', 'batch']
+const actualKeys = Object.keys(MEMORY_FEATURES)
 check(
-  'standard-matrix',
-  Object.entries(standard.features)
-    .filter(([key]) => key === 'graph' || key === 'batch')
-    .every(([, value]) => value === false) &&
-    Object.entries(standard.features)
-      .filter(([key]) => key !== 'graph' && key !== 'batch')
-      .every(([, value]) => value === true),
-  'graph/batch off, rest on',
+  'single-full-edition-feature-keys',
+  expectedFeatureKeys.every(key => actualKeys.includes(key)) && actualKeys.length === expectedFeatureKeys.length,
+  actualKeys.join(','),
 )
-check('full-features-on', Object.values(full.features).every(value => value === true), 'all true')
-check('labels-present', [minimal, standard, full].every(profile => profile.label.length > 0), [minimal.label, standard.label, full.label].join(' / '))
+check(
+  'all-features-enabled',
+  expectedFeatureKeys.every(key => MEMORY_FEATURES[key] === true),
+  `${expectedFeatureKeys.length}/${expectedFeatureKeys.length} true`,
+)
 
-const isolated = editionFeatures('minimal')
-isolated.graph = true
-check('features-copy', editionFeatures('minimal').graph === false, 'mutating one copy does not leak')
-check('profile-lookup', editionProfile('standard').edition === 'standard')
+// parseSummarizeConfig 校验
+check('config-both-omitted', parseSummarizeConfig(undefined, undefined) === null, 'follows session')
+check(
+  'config-valid-pair',
+  JSON.stringify(parseSummarizeConfig('deepseek', 'deepseek-chat')) === JSON.stringify({ provider: 'deepseek', model: 'deepseek-chat' }),
+  'deepseek / deepseek-chat',
+)
+let halfPairRejected = false
+try { parseSummarizeConfig('deepseek', '') } catch { halfPairRejected = true }
+check('config-half-pair-rejected', halfPairRejected, 'missing model rejected')
+let badTypeRejected = false
+try { parseSummarizeConfig(123, 'deepseek-chat') } catch { badTypeRejected = true }
+check('config-non-string-rejected', badTypeRejected, 'non-string provider rejected')
 
-const root = mkdtempSync(join(tmpdir(), 'wh-edition-'))
+// settings.json 读写与损坏保护
+const root = mkdtempSync(join(tmpdir(), 'wh-features-settings-'))
+const settingsPath = join(root, SETTINGS_FILE)
 try {
-  check('settings-default-absent', readEditionOverride(root) === undefined)
-  saveEditionOverride(root, 'minimal')
-  check('settings-roundtrip', readEditionOverride(root) === 'minimal')
-  const raw = JSON.parse(readFileSync(settingsPath(root), 'utf8'))
-  check('settings-shape', raw.version === 1 && raw.edition === 'minimal', JSON.stringify(raw))
-  saveSettings(root, { edition: 'full' })
-  check('settings-patch-keeps-version', loadSettings(root).edition === 'full' && loadSettings(root).version === 1)
-  writeFileSync(settingsPath(root), '{not json')
-  check('settings-bad-file', readEditionOverride(root) === undefined && loadSettings(root).version === 1)
-  writeFileSync(settingsPath(root), JSON.stringify({ version: 1, edition: 'bogus' }))
-  check('settings-bad-edition', readEditionOverride(root) === undefined)
+  const initial = readSettingsSummarizeModelSync(root)
+  check('settings-default-absent', initial.selection === null && !initial.warning, 'absent file follows session')
+
+  await writeSettingsSummarizeModel(root, { provider: 'deepseek', model: 'deepseek-chat' })
+  // 写入无关自定义字段，验证后续更新不会清空无关键
+  const seeded = JSON.parse(readFileSync(settingsPath, 'utf8'))
+  writeFileSync(settingsPath, JSON.stringify({ ...seeded, customKeep: 'ok' }, null, 2) + '\n', 'utf8')
+
+  const saved = readSettingsSummarizeModelSync(root)
+  check(
+    'settings-roundtrip',
+    saved.selection?.provider === 'deepseek' && saved.selection?.model === 'deepseek-chat' && !saved.warning,
+    JSON.stringify(saved.selection),
+  )
+
+  await writeSettingsSummarizeModel(root, null)
+  const afterReset = JSON.parse(readFileSync(settingsPath, 'utf8'))
+  check(
+    'settings-reset-preserves-unrelated-keys',
+    !Object.hasOwn(afterReset, 'summarizeModel') && afterReset.customKeep === 'ok',
+    JSON.stringify(afterReset),
+  )
+
+  // 损坏 JSON：读取必须告警暂停，且写入必须拒绝覆盖原文件
+  writeFileSync(settingsPath, '{corrupt json', 'utf8')
+  const corruptRead = readSettingsSummarizeModelSync(root)
+  check('settings-corrupt-pauses', corruptRead.selection === null && Boolean(corruptRead.warning), corruptRead.warning ?? '')
+  let corruptWriteBlocked = false
+  try { await writeSettingsSummarizeModel(root, { provider: 'deepseek', model: 'deepseek-chat' }) } catch { corruptWriteBlocked = true }
+  check('settings-corrupt-refuses-overwrite', corruptWriteBlocked && readFileSync(settingsPath, 'utf8') === '{corrupt json', 'original bytes preserved')
+
+  // 无效 summarizeModel 字段：必须告警暂停
+  writeFileSync(settingsPath, JSON.stringify({ summarizeModel: { provider: 'only-provider' } }) + '\n', 'utf8')
+  const invalidModelRead = readSettingsSummarizeModelSync(root)
+  check('settings-invalid-model-pauses', invalidModelRead.selection === null && Boolean(invalidModelRead.warning), invalidModelRead.warning ?? '')
 } finally {
   rmSync(root, { recursive: true, force: true })
 }
@@ -69,19 +102,17 @@ const evidenceDir = join(repo, 'docs', 'evidence', stage)
 mkdirSync(evidenceDir, { recursive: true })
 const result = {
   stage,
-  kind: 'edition-matrix',
+  kind: 'feature-and-settings-matrix',
+  edition: 'single-full',
   pass: checks.every(item => item.ok),
   at: new Date().toISOString(),
   checks,
-  matrix: EDITIONS.map(edition => {
-    const profile = EDITION_PROFILES[edition]
-    return { edition, label: profile.label, maxBytes: profile.maxBytes, auditMaxBytes: profile.auditMaxBytes, features: profile.features }
-  }),
+  features: MEMORY_FEATURES,
   boundary: [
-    'Static profile/feature contract plus settings round-trip; the API 403 gating is covered by tests/editions.spec.ts.',
-    'No host process is started here; the 21-step host probes run separately.',
+    'Verifies the single full-feature contract and summarize-model settings fail-closed protection on synthetic temp directories.',
+    'No host process or live model call is executed here.',
   ],
 }
 writeFileSync(join(evidenceDir, 'edition-matrix.json'), JSON.stringify(result, null, 2) + '\n')
-console.log(`\n${result.pass ? 'PASS' : 'FAIL'} edition matrix — evidence ${join(evidenceDir, 'edition-matrix.json')}`)
+console.log(`\n${result.pass ? 'PASS' : 'FAIL'} feature/settings matrix — evidence ${join(evidenceDir, 'edition-matrix.json')}`)
 if (!result.pass) process.exitCode = 1

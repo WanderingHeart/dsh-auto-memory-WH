@@ -11,7 +11,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -78,7 +78,7 @@ check('edition-matrix', true, () => {
   assert(existsSync(path), `缺少 ${path}`)
   const evidence = readJson(path)
   assert(evidence.pass !== false, 'edition-matrix 未通过')
-  return `三档矩阵通过（${(evidence.checks ?? []).length} 项）`
+  return `特性与设置保护矩阵通过（${(evidence.checks ?? []).length} 项）`
 })
 
 check('compat-matrix', true, () => {
@@ -112,7 +112,13 @@ check('release-docs', true, () => {
 check('package-contents', true, () => {
   const node = process.execPath
   const npmCli = join(dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js')
-  const raw = execFileSync(node, [npmCli, 'pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: repo, encoding: 'utf8' })
+  const cacheDir = join(repo, '.work', 'S05', 'readiness-npm-cache')
+  let raw
+  try {
+    raw = execFileSync(node, [npmCli, 'pack', '--dry-run', '--json', '--ignore-scripts', '--cache', cacheDir], { cwd: repo, encoding: 'utf8' })
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true })
+  }
   const meta = JSON.parse(raw.slice(raw.indexOf('[')))[0]
   assert(meta.entryCount === 15 || meta.files?.length === 15, `包内 ${meta.entryCount ?? meta.files?.length} 个文件（期望 15）`)
   const names = (meta.files ?? []).map(file => file.path)
@@ -142,6 +148,7 @@ check('candidate-evidence', true, () => {
 })
 
 check('npm-name-available', true, () => {
+  const postRelease = process.argv.includes('--post-release')
   const node = process.execPath
   const npmCli = join(dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js')
   try {
@@ -151,11 +158,16 @@ check('npm-name-available', true, () => {
     if (text.includes('E404') || text.includes('404 Not Found')) return `${pkg.name} 在 npm 上尚未被占用`
     throw new Error(`无法确认名称状态：${text.split('\n')[0] ?? error}`)
   }
+  const versions = JSON.parse(execFileSync(node, [npmCli, 'view', pkg.name, 'versions', '--json', '--registry=https://registry.npmjs.org'], { encoding: 'utf8' }))
+  const list = Array.isArray(versions) ? versions : [versions]
+  if (postRelease) {
+    assert(list.includes(version), `目标版本 ${version} 尚未出现在 npm`)
+    return `${version} 已在 npm 线上发布`
+  }
   const owner = execFileSync(node, [npmCli, 'whoami', '--registry=https://registry.npmjs.org'], { encoding: 'utf8' }).trim()
   const maintainers = JSON.parse(execFileSync(node, [npmCli, 'view', pkg.name, 'maintainers', '--json', '--registry=https://registry.npmjs.org'], { encoding: 'utf8' }))
   assert(maintainers.some(item => (typeof item === 'string' ? item.split(' ')[0] : item.name) === owner), '当前账号不在维护者列表')
-  const versions = JSON.parse(execFileSync(node, [npmCli, 'view', pkg.name, 'versions', '--json', '--registry=https://registry.npmjs.org'], { encoding: 'utf8' }))
-  assert(!(Array.isArray(versions) ? versions : [versions]).includes(version), '目标版本已经发布')
+  assert(!list.includes(version), '目标版本已经发布')
   return `${owner} 是维护者，${version} 尚未发布`
 })
 
