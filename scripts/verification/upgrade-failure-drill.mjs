@@ -143,6 +143,17 @@ fs.writeFileSync(modulesYaml, fs.readFileSync(modulesYaml, 'utf8').replaceAll('i
 const candidateBytes = fs.readFileSync(candidateTgz)
 fs.writeFileSync(corruptTgz, candidateBytes.subarray(0, Math.min(2048, candidateBytes.length)))
 
+// 如果复制的隔离副本尚无合成记忆文件，则在副本内播种 2 条合成记录，确保每一步都在真实验证非空记忆目录字节不变
+if (walkFiles(memoryDir).length === 0) {
+  fs.mkdirSync(path.join(memoryDir, '_user'), { recursive: true })
+  fs.writeFileSync(path.join(memoryDir, '.wh-format.json'), JSON.stringify({ format: 'dsh-auto-memory-wh', version: 1 }, null, 2) + '\n')
+  fs.writeFileSync(
+    path.join(memoryDir, '_user', 'drill-baseline.md'),
+    '---\nname: drill-baseline\ntitle: Upgrade Drill Baseline\ndescription: Synthetic record to verify byte-identical preservation across failed installs\ntype: reference\n---\n\nSynthetic baseline body.\n',
+  )
+  fs.writeFileSync(path.join(memoryDir, 'MEMORY.md'), '# Memory index\n\n- [drill-baseline](_user/drill-baseline.md)\n')
+}
+
 const baseline = snapshotState()
 check('base: copied profile has the candidate installed', baseline.installedVersion === expectedVersion, String(baseline.installedVersion))
 check('base: memory has synthetic files', baseline.fingerprint.fileCount > 0, `${baseline.fingerprint.fileCount} files`)

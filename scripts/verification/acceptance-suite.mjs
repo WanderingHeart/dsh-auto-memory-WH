@@ -13,6 +13,8 @@ const rcMatch = version.match(/rc\.([0-9]+)/)
 const stage = rcMatch ? `S05-rc${rcMatch[1]}` : `S05-${version}`
 const auditToken = version
 const withHost = process.argv.includes('--with-host')
+const installIsolated = process.argv.includes('--install-isolated')
+const allowDownload = process.argv.includes('--allow-download')
 const skipBuild = process.argv.includes('--skip-build')
 const skipStorage = process.argv.includes('--skip-storage')
 const withConcurrency = process.argv.includes('--with-concurrency')
@@ -21,7 +23,9 @@ const npmCli = path.join(path.dirname(node), 'node_modules', 'npm', 'bin', 'npm-
 if (!fs.existsSync(npmCli)) throw new Error(`npm CLI not found at ${npmCli}`)
 const desktop = String.raw`C:\DeepSeek Harness\DeepSeek Harness.exe`
 const tarball = path.join(root, '.work', `dsh-auto-memory-wh-${version}.tgz`)
+const stageDir = path.join(root, 'docs/evidence', stage)
 const acceptanceDir = path.join(root, 'docs/evidence', `${stage}-acceptance`)
+const isolatedNpmCache = path.join(root, '.work/S05/acceptance-npm-cache')
 const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/TOKEN|SECRET|PASSWORD|COOKIE|DSH_SESSION/i.test(key)))
 const hostEnv = { ...baseEnv, ELECTRON_RUN_AS_NODE: '1' }
 
@@ -58,12 +62,11 @@ function run(name, command, args, options = {}) {
 
 if (!fs.existsSync(desktop) && withHost) throw new Error(`Desktop executable not found at ${desktop}`)
 
-// The host probes read the version installed in the isolated profile; fail fast with instructions.
 const profileManifest = path.join(root, '.work/S05/installation-home/profiles/wh-s05/node_modules/dsh-auto-memory-wh/package.json')
-if (withHost) {
-  if (!fs.existsSync(profileManifest)) throw new Error(`Installed candidate not found at ${profileManifest}; run scripts/verification/isolated-cli.ps1 first`)
+if (withHost && !installIsolated) {
+  if (!fs.existsSync(profileManifest)) throw new Error(`Installed candidate not found at ${profileManifest}; pass --install-isolated or run scripts/verification/isolated-cli.ps1 first`)
   const installed = JSON.parse(fs.readFileSync(profileManifest, 'utf8')).version
-  if (installed !== version) throw new Error(`wh-s05 has ${installed}, not ${version}; reinstall the candidate before --with-host`)
+  if (installed !== version) throw new Error(`wh-s05 has ${installed}, not ${version}; pass --install-isolated or reinstall the candidate before --with-host`)
 }
 
 run('typecheck', node, [path.join(npmCli), 'run', 'typecheck'])
@@ -78,12 +81,18 @@ let pack = null
   let tail = ''
   try {
     fs.mkdirSync(path.join(root, '.work'), { recursive: true })
+    fs.mkdirSync(stageDir, { recursive: true })
     fs.mkdirSync(acceptanceDir, { recursive: true })
+    fs.mkdirSync(isolatedNpmCache, { recursive: true })
     fs.rmSync(tarball, { force: true })
-    const output = execFileSync(node, [npmCli, 'pack', '--ignore-scripts', '--pack-destination', path.join(root, '.work'), '--json'], { cwd: root, env: baseEnv, encoding: 'utf8', timeout: 10 * 60 * 1000 })
+    const output = execFileSync(
+      node,
+      [npmCli, 'pack', '--ignore-scripts', '--pack-destination', path.join(root, '.work'), '--cache', isolatedNpmCache, '--json'],
+      { cwd: root, env: baseEnv, encoding: 'utf8', timeout: 10 * 60 * 1000 },
+    )
     pack = JSON.parse(output.replace(/^\uFEFF/, ''))[0]
-    fs.writeFileSync(path.join(root, 'docs/evidence', stage, 'package.json'), output.replace(/^\uFEFF/, ''))
-    fs.writeFileSync(path.join(root, 'docs/evidence', stage, 'hashes.json'), JSON.stringify({
+    fs.writeFileSync(path.join(stageDir, 'package.json'), output.replace(/^\uFEFF/, ''))
+    fs.writeFileSync(path.join(stageDir, 'hashes.json'), JSON.stringify({
       version,
       archive: pack.filename,
       size: pack.size,
@@ -95,8 +104,24 @@ let pack = null
   } catch (error) {
     ok = false
     tail = `${error.stdout ?? ''}\n${error.stderr ?? ''}\n${error.message}`
+  } finally {
+    fs.rmSync(isolatedNpmCache, { recursive: true, force: true })
   }
   record('pack', ok, ok ? 0 : 1, Date.now() - started, tail)
+}
+
+if (pack && installIsolated) {
+  const cliScript = path.join(root, 'scripts/verification/isolated-cli.ps1')
+  const profilePkg = path.join(root, '.work/S05/installation-home/profiles/wh-s05/package.json')
+  if (!fs.existsSync(profilePkg)) {
+    run('isolated-init', 'powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', cliScript, '-Phase', 'Initialize'])
+  }
+  const installArgs = [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', cliScript,
+    '-Phase', 'Install', '-Package', tarball, '-ForceReinstall',
+    ...(allowDownload ? ['-AllowDownload'] : []),
+  ]
+  run('isolated-install', 'powershell.exe', installArgs)
 }
 
 if (pack) {
@@ -121,11 +146,14 @@ if (!skipStorage) {
 
 if (withHost) {
   const probe = path.join(root, 'scripts/verification/host-audit-bridge-probe.cjs')
-  run('host-audit-lifecycle', desktop, [probe, '--installed-version', version, '--lifecycle'], { env: hostEnv })
-  run('host-policy-matrix', desktop, [probe, '--installed-version', version, '--policy-matrix'], { env: hostEnv })
-  run('host-session-lifecycle', desktop, [path.join(root, 'scripts/verification/installed-active-session-lifecycle.cjs'), version, `${stage}-lifecycle`], { env: hostEnv })
-  run('host-peer-topology', desktop, [path.join(root, 'scripts/verification/installed-peer-topology.cjs'), version, `${stage}-host-deps`], { env: hostEnv })
-  run('host-dependency-inventory', desktop, [path.join(root, 'scripts/verification/host-dependency-inventory.cjs'), `${stage}-host-deps`], { env: hostEnv })
+  run('host-http-probe', desktop, ['--expose-internals', path.join(root, 'scripts/verification/host-http-probe.cjs')], {
+    env: { ...hostEnv, WH_EVIDENCE_FILE: path.join(stageDir, 'host-http-probe.json') },
+  })
+  run('host-audit-lifecycle', desktop, ['--expose-internals', probe, '--installed-version', version, '--lifecycle'], { env: hostEnv })
+  run('host-policy-matrix', desktop, ['--expose-internals', probe, '--installed-version', version, '--policy-matrix'], { env: hostEnv })
+  run('host-session-lifecycle', desktop, ['--expose-internals', path.join(root, 'scripts/verification/installed-active-session-lifecycle.cjs'), version, `${stage}-lifecycle`], { env: hostEnv })
+  run('host-peer-topology', desktop, ['--expose-internals', path.join(root, 'scripts/verification/installed-peer-topology.cjs'), version, `${stage}-host-deps`], { env: hostEnv })
+  run('host-dependency-inventory', desktop, ['--expose-internals', path.join(root, 'scripts/verification/host-dependency-inventory.cjs'), `${stage}-host-deps`], { env: hostEnv })
 }
 
 const pass = steps.every((step) => step.ok) && (!withHost || Boolean(pack))
@@ -133,6 +161,7 @@ const result = {
   version,
   stage,
   withHost,
+  installIsolated,
   at: new Date().toISOString(),
   archive: pack ? path.join('.work', pack.filename) : null,
   sha256: pack ? crypto.createHash('sha256').update(fs.readFileSync(tarball)).digest('hex') : null,
